@@ -1,0 +1,38 @@
+package com.example.kinwright.kin;
+
+import com.example.kinwright.director.Supply;
+
+import javax.annotation.Nullable;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+
+/**
+ * What the kin file says about one Mobwright NPC.
+ *
+ * @param diligent from 0 to 1: how much it cares about full chests. Null: each one of them is a bit different
+ * @param caring   from 0 to 1: how much it cares about the players. Null: each one of them is a bit different
+ * @param wants    how many of each supply it likes to have at home
+ */
+public record KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants) {
+    public static final KinSettings DEFAULT = new KinSettings(null, null, defaultWants());
+
+    public static Map<Supply, Integer> defaultWants() {
+        Map<Supply, Integer> wants = new EnumMap<>(Supply.class);
+        for (Supply supply : Supply.values()) wants.put(supply, supply.normally);
+        return wants;
+    }
+
+    public int wants(Supply supply) { return wants.getOrDefault(supply, 0); }
+
+    /** Its character. What the file leaves out comes from the NPC's UUID, so it's the same every time. */
+    public Traits traits(UUID npc) {
+        Random random = new Random(npc.getMostSignificantBits() ^ npc.getLeastSignificantBits());
+        double rolledDiligent = 0.3 + random.nextDouble() * 0.6;
+        double rolledCaring = 0.3 + random.nextDouble() * 0.6;
+        return new Traits(diligent != null ? diligent : rolledDiligent, caring != null ? caring : rolledCaring);
+    }
+
+    public record Traits(double diligent, double caring) {}
+}

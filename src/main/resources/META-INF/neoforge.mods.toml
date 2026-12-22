@@ -1,0 +1,33 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "${mod_id}"
+version = "${mod_version}"
+displayName = "${mod_name}"
+description = '''
+A director for Mobwright NPCs that live like players: they gather supplies, look in on you, and keep their own chunks loaded while they work.
+'''
+
+[[dependencies.${mod_id}]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.150,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
+modId = "minecraft"
+type = "required"
+versionRange = "[${minecraft_version},1.21.2)"
+ordering = "NONE"
+side = "BOTH"
+
+# Kinwright's NPCs are Mobwright NPCs. It needs a Mobwright with the hooks for other mods (role overrides).
+[[dependencies.${mod_id}]]
+modId = "mobwright"
+type = "required"
+versionRange = "[0.1.0-beta.3,)"
+ordering = "AFTER"
+side = "BOTH"

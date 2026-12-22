@@ -1,0 +1,489 @@
+package com.example.kinwright.director;
+
+import com.example.kinwright.KinwrightMod;
+import com.example.kinwright.Rules;
+import com.example.kinwright.chunk.KinChunks;
+import com.example.kinwright.kin.KinData;
+import com.example.kinwright.kin.KinFile;
+import com.example.kinwright.kin.KinRecord;
+import com.example.kinwright.kin.KinSettings;
+import com.example.mobwright.mob.Mobs;
+import com.example.mobwright.npc.NpcEntity;
+import com.example.mobwright.npc.Role;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+
+import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.WeakHashMap;
+
+/**
+ * The player director: every few seconds each kin weighs what it could do ({@link Scoring}), the work is shared out, and
+ * each one carries out its part. Gathering uses Mobwright's own jobs (lumberjack, miner, farmer) at the place it picked;
+ * walking there and back, and visiting players, is {@link DirectorGoal}.
+ */
+@EventBusSubscriber(modid = KinwrightMod.MODID)
+public final class PlayerDirector {
+    /** How close a kin has to be to a player to count as having seen them. */
+    private static final double SEES = 16;
+    /** Kin closer than this to a player don't need chunks of their own: the player's are loaded. */
+    private static final double NEAR_PLAYER = 64;
+    private static final int DELIVER_TICKS = 60 * 20;
+    /** After waking up to find nothing to do, it sleeps this long before it's woken to gather again. */
+    private static final int SLEEP_TICKS = 2 * 60 * 20;
+    private static final int MOST_PER_TRIP = 64;
+    /** After a trip that found nothing, it leaves that supply alone this long. */
+    private static final int EMPTY_TRIP_TICKS = 3 * 60 * 20;
+
+    /** For tests: NeoForge's pretend players count as players too. */
+    public static boolean countFakePlayers;
+
+    private static final Map<UUID, Brain> BRAINS = new HashMap<>();
+    private static final Set<NpcEntity> WITH_GOAL = Collections.newSetFromMap(new WeakHashMap<>());
+
+    private PlayerDirector() {}
+
+    // ------------------------------------------------------------------ events
+
+    @SubscribeEvent
+    static void aboutToStart(ServerAboutToStartEvent event) { KinFile.load(); }
+
+    @SubscribeEvent
+    static void started(ServerStartedEvent event) { KinChunks.cleanUp(event.getServer()); }
+
+    @SubscribeEvent
+    static void stopped(ServerStoppedEvent event) { BRAINS.clear(); }
+
+    @SubscribeEvent
+    static void tick(ServerTickEvent.Post event) {
+        MinecraftServer server = event.getServer();
+        if (server.overworld() == null) return;
+        Rules rules = Rules.current();
+        int now = server.getTickCount();
+        if (rules.enabled() && now % rules.thinkTicks() == 0) think(server, rules);
+        if (now % 20 == 0) KinChunks.update(server, rules);
+    }
+
+    @SubscribeEvent
+    static void joined(EntityJoinLevelEvent event) {
+        if (event.getEntity() instanceof NpcEntity npc && event.getLevel() instanceof ServerLevel) adopt(npc);
+    }
+
+    @SubscribeEvent
+    static void left(EntityLeaveLevelEvent event) {
+        if (!(event.getEntity() instanceof NpcEntity npc) || !(event.getLevel() instanceof ServerLevel level)) return;
+        Entity.RemovalReason reason = npc.getRemovalReason();
+        if (reason == null || !reason.shouldDestroy()) return; // only unloaded: it's still there
+        KinData data = KinData.of(level.getServer());
+        KinRecord record = data.get(npc.getUUID());
+        if (record == null) return;
+        KinChunks.release(level.getServer(), record);
+        data.remove(npc.getUUID());
+        BRAINS.remove(npc.getUUID());
+    }
+
+    // ------------------------------------------------------------------ who is kin
+
+    /** Makes a Mobwright NPC kin if the kin file names its id. Safe to call again. */
+    public static void adopt(NpcEntity npc) {
+        if (!KinFile.isKin(npc.npcId()) || !(npc.level() instanceof ServerLevel level)) return;
+        if (WITH_GOAL.add(npc)) npc.goals().addGoal(DirectorGoal.PRIORITY, new DirectorGoal(npc));
+        KinData data = KinData.of(level.getServer());
+        KinRecord record = data.get(npc.getUUID());
+        if (record == null) {
+            BlockPos base = npc.home() != null ? npc.home() : npc.blockPosition();
+            data.add(new KinRecord(npc.getUUID(), npc.npcId(), level.dimension(), npc.blockPosition(), base, level.getServer().overworld().getGameTime()));
+        } else {
+            record.npcId = npc.npcId();
+            record.dimension = level.dimension();
+            record.pos = npc.blockPosition();
+            data.setDirty();
+        }
+        Brain brain = BRAINS.computeIfAbsent(npc.getUUID(), id -> new Brain());
+        if (!brain.seen) {
+            brain.seen = true;
+            // The game stopped while it was out: Mobwright saved where it was working as its home. It lives at its base.
+            KinRecord kin = record(level.getServer(), npc);
+            if (brain.phase == Phase.NONE && npc.home() != null && !npc.home().equals(kin.base)) npc.setHome(kin.base);
+        }
+        if (!record(level.getServer(), npc).chunks.isEmpty() && brain.goal.kind() == Option.Kind.IDLE) brain.woke = true;
+    }
+
+    /** After /kin reload: kin that are loaded already. */
+    public static void adoptAll(MinecraftServer server) {
+        for (ServerLevel level : server.getAllLevels()) {
+            for (Entity entity : level.getAllEntities()) if (entity instanceof NpcEntity npc) adopt(npc);
+        }
+    }
+
+    private static KinRecord record(MinecraftServer server, NpcEntity npc) { return KinData.of(server).get(npc.getUUID()); }
+
+    @Nullable
+    public static Brain brainOf(NpcEntity npc) { return BRAINS.get(npc.getUUID()); }
+
+    @Nullable
+    public static Brain brainOf(UUID kin) { return BRAINS.get(kin); }
+
+    /** The loaded NPC of this kin, or null. */
+    @Nullable
+    public static NpcEntity entityOf(MinecraftServer server, KinRecord record) {
+        ServerLevel level = server.getLevel(record.dimension);
+        return level != null && level.getEntity(record.id) instanceof NpcEntity npc ? npc : null;
+    }
+
+    // ------------------------------------------------------------------ thinking
+
+    /** Every kin decides what to do next, and the work is shared out. */
+    public static void think(MinecraftServer server, Rules rules) {
+        long now = server.overworld().getGameTime();
+        KinData data = KinData.of(server);
+        List<ServerPlayer> online = players(server);
+        boolean anyone = !online.isEmpty();
+        Map<UUID, List<Option>> options = new LinkedHashMap<>();
+        Map<UUID, String> names = new HashMap<>();
+        for (KinRecord record : new ArrayList<>(data.all())) {
+            KinSettings settings = KinFile.of(record.npcId);
+            if (settings == null) {
+                forget(server, record);
+                continue;
+            }
+            ServerLevel level = server.getLevel(record.dimension);
+            NpcEntity npc = entityOf(server, record);
+            Brain brain = BRAINS.computeIfAbsent(record.id, id -> new Brain());
+            if (level == null) continue;
+            if (npc != null && (npc.isHired() || npc.definition() == null)) {
+                stop(npc, record, brain, now);
+                brain.lastOptions = List.of(Option.idle(1, npc.isHired() ? "it follows a player who hired it" : "its Mobwright file is gone"));
+                continue;
+            }
+            if (!anyone && !rules.withoutPlayers()) {
+                if (npc != null) stop(npc, record, brain, now);
+                brain.lastOptions = List.of(Option.idle(1, "nobody is online"));
+                continue;
+            }
+            Map<Supply, Double> needs = new EnumMap<>(Supply.class);
+            Map<Supply, String> noSite = new EnumMap<>(Supply.class);
+            if (npc != null) {
+                record.pos = npc.blockPosition();
+                notice(npc, record, now);
+                progress(npc, record, brain, rules, now);
+                Map<Supply, Integer> have = Supplies.count(level, record.base, rules.chestRange(), npc.worker().bags());
+                for (Supply supply : Supply.values()) {
+                    double need = Supplies.need(have.get(supply), settings.wants(supply));
+                    needs.put(supply, need);
+                    record.needs.put(supply, need);
+                    if (need <= 0) continue;
+                    if (brain.emptyUntil.getOrDefault(supply, Long.MIN_VALUE) > now) {
+                        noSite.put(supply, "it found nothing the last time it went");
+                        continue;
+                    }
+                    Sites.Site site = brain.site(supply, now, () -> Sites.find(level, supply, record.base, rules.siteRange()));
+                    if (site.pos() == null) noSite.put(supply, site.whyNot());
+                }
+            } else if (now >= brain.noWakeUntil) {
+                // Asleep: what it was missing last time is a reason to wake it up and look.
+                record.needs.forEach((supply, need) -> needs.put(supply, need * 0.8));
+            }
+            List<Scoring.PlayerView> players = new ArrayList<>();
+            for (ServerPlayer player : online) {
+                players.add(new Scoring.PlayerView(player.getUUID(), player.getGameProfile().getName(), player.level() == level,
+                        player.getHealth() / player.getMaxHealth(), PlayerNews.diedAt(player.getUUID()), !player.isSpectator()));
+            }
+            KinSettings.Traits traits = settings.traits(record.id);
+            String current = brain.goal.kind() == Option.Kind.IDLE ? null : brain.goal.key();
+            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current);
+            brain.lastOptions = list;
+            options.put(record.id, list);
+            names.put(record.id, npc != null ? npc.getDisplayName().getString() : record.npcId);
+        }
+
+        Map<UUID, Option> chosen = Scoring.share(options, names);
+        List<UUID> busy = new ArrayList<>();
+        Map<UUID, Double> farFromPlayers = new HashMap<>();
+        for (Map.Entry<UUID, Option> each : chosen.entrySet()) {
+            KinRecord record = data.get(each.getKey());
+            Brain brain = BRAINS.get(each.getKey());
+            Option pick = each.getValue();
+            NpcEntity npc = entityOf(server, record);
+            if (npc == null) {
+                if (pick.kind() != Option.Kind.IDLE) {
+                    record.doing = "Asleep, about to wake up to " + pick.label() + ".";
+                    brain.woke = true;
+                    busy.add(record.id);
+                }
+            } else {
+                if (brain.woke && pick.kind() == Option.Kind.IDLE && brain.phase == Phase.NONE) brain.noWakeUntil = now + SLEEP_TICKS;
+                brain.woke = false;
+                if (!pick.key().equals(brain.goal.key())) start(npc, record, brain, pick, rules, now);
+                else brain.goal = pick;
+                record.doing = npc.worker().status();
+                if (brain.goal.kind() != Option.Kind.IDLE || brain.phase != Phase.NONE) busy.add(record.id);
+            }
+            farFromPlayers.put(record.id, distanceToPlayers(server, record));
+        }
+        // Those far from every player need their own chunks most; then the most eager.
+        busy.removeIf(id -> farFromPlayers.get(id) < NEAR_PLAYER);
+        busy.sort(Comparator.comparingDouble((UUID id) -> -chosen.get(id).score()));
+        KinChunks.choose(busy, rules, anyone);
+        data.setDirty();
+    }
+
+    /** Everyone playing, in all worlds. Machines from other mods that act as players don't count. */
+    static List<ServerPlayer> players(MinecraftServer server) {
+        List<ServerPlayer> players = new ArrayList<>();
+        for (ServerLevel level : server.getAllLevels()) {
+            for (ServerPlayer player : level.players()) if (countFakePlayers || !(player instanceof FakePlayer)) players.add(player);
+        }
+        return players;
+    }
+
+    private static double distanceToPlayers(MinecraftServer server, KinRecord record) {
+        NpcEntity npc = entityOf(server, record);
+        Vec3 at = npc != null ? npc.position() : Vec3.atCenterOf(record.pos);
+        double closest = Double.MAX_VALUE;
+        for (ServerPlayer player : players(server)) {
+            if (player.level().dimension().equals(record.dimension)) closest = Math.min(closest, Math.sqrt(player.distanceToSqr(at)));
+        }
+        return closest;
+    }
+
+    /** Players close by count as seen. */
+    private static void notice(NpcEntity npc, KinRecord record, long now) {
+        for (ServerPlayer player : ((ServerLevel) npc.level()).players()) {
+            if (!player.isSpectator() && player.distanceToSqr(npc) <= SEES * SEES) record.lastSeen.put(player.getUUID(), now);
+        }
+    }
+
+    private static void forget(MinecraftServer server, KinRecord record) {
+        NpcEntity npc = entityOf(server, record);
+        Brain brain = BRAINS.remove(record.id);
+        if (npc != null && brain != null) stop(npc, record, brain, 0);
+        KinChunks.release(server, record);
+        KinData.of(server).remove(record.id);
+    }
+
+    // ------------------------------------------------------------------ carrying it out
+
+    /** A job that only puts things away at home, and keeps what it carries meanwhile. */
+    private static Role.Worker homeWorker(Rules rules) {
+        return new Role.Worker(List.of(), rules.chestRange(), null, "", 1, "How is the work going?");
+    }
+
+    /** Without a goal it does what its file says, unless it still carries something: then it keeps it until it's put away. */
+    private static void rest(NpcEntity npc) {
+        npc.setRoleOverride(npc.worker().bags().isEmpty() ? null : homeWorker(Rules.current()));
+    }
+
+    private static void start(NpcEntity npc, KinRecord record, Brain brain, Option pick, Rules rules, long now) {
+        brain.goal = pick;
+        brain.idleThinks = 0;
+        switch (pick.kind()) {
+            case IDLE -> {
+                if (brain.phase == Phase.NONE || brain.phase == Phase.DELIVER) return;
+                goHome(npc, record, brain, now, "I'm heading home.");
+            }
+            case GATHER -> {
+                Sites.Site site = brain.site(pick.supply(), now, () -> Sites.Site.none("not looked yet"));
+                if (site.pos() == null) {
+                    brain.goal = Option.idle(Scoring.IDLE, "nowhere to gather");
+                    return;
+                }
+                int want = KinFile.of(record.npcId).wants(pick.supply());
+                double need = record.needs.getOrDefault(pick.supply(), 1.0);
+                brain.amount = Math.max(4, Math.min(MOST_PER_TRIP, (int) Math.ceil(need * want)));
+                brain.target = site.pos();
+                brain.setPhase(Phase.GO, now);
+                npc.setRoleOverride(homeWorker(rules));
+                say(npc, brain, pick.supply().going());
+            }
+            case CHECK_ON -> {
+                brain.player = pick.player();
+                brain.setPhase(Phase.VISIT, now);
+                npc.setRoleOverride(homeWorker(rules));
+                say(npc, brain, "I'm going to see how " + pick.playerName() + " is doing.");
+            }
+        }
+    }
+
+    private static void goHome(NpcEntity npc, KinRecord record, Brain brain, long now, String say) {
+        brain.target = record.base;
+        brain.setPhase(Phase.RETURN, now);
+        npc.setRoleOverride(homeWorker(Rules.current()));
+        npc.setHome(record.base);
+        say(npc, brain, say);
+    }
+
+    /** Also what it answers while {@link DirectorGoal} walks it, when Mobwright's own work goal would say something else. */
+    private static void say(NpcEntity npc, Brain brain, String text) {
+        brain.saying = text;
+        npc.worker().say(text);
+    }
+
+    /** Drops what it was doing: it stays where it is and does what its file says. */
+    private static void stop(NpcEntity npc, KinRecord record, Brain brain, long now) {
+        brain.goal = Option.idle(Scoring.IDLE, "stopped");
+        if (brain.phase != Phase.NONE) npc.setHome(record.base);
+        brain.setPhase(Phase.NONE, now);
+        rest(npc);
+    }
+
+    /** Checks whether the part it's on is done. Called at every think. */
+    private static void progress(NpcEntity npc, KinRecord record, Brain brain, Rules rules, long now) {
+        SimpleContainer bags = npc.worker().bags();
+        switch (brain.phase) {
+            case WORK -> {
+                Supply supply = brain.goal.supply();
+                int carrying = supply == null ? 0 : Supplies.count(bags, supply);
+                brain.idleThinks = npc.worker().isBusy() ? 0 : brain.idleThinks + 1;
+                if (supply == null || carrying >= brain.amount || Supplies.freeSlots(bags) <= 2) {
+                    goHome(npc, record, brain, now, "That's plenty. I'm bringing it home.");
+                } else if (now - brain.phaseSince > rules.gatherTicks() || brain.idleThinks >= 3) {
+                    if (carrying == 0) {
+                        brain.forgetSites();
+                        brain.emptyUntil.put(supply, now + EMPTY_TRIP_TICKS);
+                    }
+                    goHome(npc, record, brain, now, carrying == 0 ? "There was nothing to get there." : "That's all I could find. I'm bringing it home.");
+                }
+            }
+            case DELIVER -> {
+                if (bags.isEmpty()) {
+                    finish(npc, brain, now, "All put away.");
+                } else if (now - brain.phaseSince > DELIVER_TICKS) {
+                    finish(npc, brain, now, "There's no room in a chest at home, so I'm keeping it.");
+                }
+            }
+            case VISIT, CHAT -> {
+                if (playerOf(npc, brain) == null) goHome(npc, record, brain, now, "I couldn't find them. I'm going home.");
+            }
+            default -> {}
+        }
+    }
+
+    private static void finish(NpcEntity npc, Brain brain, long now, String say) {
+        brain.goal = Option.idle(Scoring.IDLE, "just finished");
+        brain.setPhase(Phase.NONE, now);
+        say(npc, brain, say);
+        rest(npc);
+    }
+
+    /** The player it visits, if they're still in the same world and alive. */
+    @Nullable
+    static ServerPlayer playerOf(NpcEntity npc, Brain brain) {
+        if (brain.player == null) return null;
+        Player found = npc.level().getPlayerByUUID(brain.player);
+        return found instanceof ServerPlayer player && player.isAlive() && !player.isSpectator() ? player : null;
+    }
+
+    /** {@link DirectorGoal} got there. */
+    static void arrived(NpcEntity npc, Brain brain) {
+        MinecraftServer server = ((ServerLevel) npc.level()).getServer();
+        KinRecord record = record(server, npc);
+        long now = server.overworld().getGameTime();
+        if (record == null) return;
+        switch (brain.phase) {
+            case GO -> {
+                Supply supply = brain.goal.supply();
+                npc.setHome(brain.target);
+                npc.setRoleOverride(new Role.Worker(List.of(supply.job()), Sites.workRange(supply), null, "", 1, "How is the work going?"));
+                brain.setPhase(Phase.WORK, now);
+                brain.idleThinks = 0;
+            }
+            case RETURN -> {
+                npc.setHome(record.base);
+                if (npc.worker().bags().isEmpty()) {
+                    finish(npc, brain, now, brain.goal.kind() == Option.Kind.CHECK_ON ? "Back home." : "Home again.");
+                } else {
+                    npc.setRoleOverride(homeWorker(Rules.current()));
+                    brain.setPhase(Phase.DELIVER, now);
+                    say(npc, brain, "I'm putting things away.");
+                }
+            }
+            case VISIT -> {
+                ServerPlayer player = playerOf(npc, brain);
+                if (player == null) return;
+                greet(npc, brain, player, brain.goal.reason());
+                record.lastSeen.put(player.getUUID(), now);
+                record.lastVisit.put(player.getUUID(), now);
+                brain.setPhase(Phase.CHAT, now);
+            }
+            default -> {}
+        }
+    }
+
+    private static void greet(NpcEntity npc, Brain brain, ServerPlayer player, Option.Reason reason) {
+        ItemStack gift = ItemStack.EMPTY;
+        if (reason == Option.Reason.HURT || reason == Option.Reason.DIED) {
+            SimpleContainer bags = npc.worker().bags();
+            for (int i = 0; i < bags.getContainerSize() && gift.isEmpty(); i++) {
+                if (bags.getItem(i).has(DataComponents.FOOD)) gift = bags.removeItem(i, 3);
+            }
+        }
+        Lines.say(npc, Lines.greeting(reason, !gift.isEmpty(), player.getGameProfile().getName(), npc.getRandom()));
+        if (!gift.isEmpty() && !player.getInventory().add(gift)) player.drop(gift, false);
+        say(npc, brain, "I just saw " + player.getGameProfile().getName() + ".");
+    }
+
+    static void chatOver(NpcEntity npc, Brain brain) {
+        MinecraftServer server = ((ServerLevel) npc.level()).getServer();
+        KinRecord record = record(server, npc);
+        if (record != null) goHome(npc, record, brain, server.overworld().getGameTime(), "I'm heading home.");
+    }
+
+    /** The player it was walking to is gone. */
+    static void lost(NpcEntity npc, Brain brain) {
+        MinecraftServer server = ((ServerLevel) npc.level()).getServer();
+        KinRecord record = record(server, npc);
+        if (record == null) return;
+        if (brain.phase == Phase.RETURN) npc.appearAt(Vec3.atBottomCenterOf(record.base)); // no target at all: just go
+        else goHome(npc, record, brain, server.overworld().getGameTime(), "I couldn't find them. I'm going home.");
+    }
+
+    /**
+     * It can't find the way, or the player is very far: it appears closer, out of the way. Near a player, a few blocks
+     * behind them; anywhere else, at the place itself.
+     */
+    static void skipAhead(NpcEntity npc, Brain brain, Vec3 goal) {
+        ServerLevel level = (ServerLevel) npc.level();
+        KinRecord record = record(level.getServer(), npc);
+        if (record == null) return;
+        Vec3 spot = goal;
+        if (brain.phase == Phase.VISIT) {
+            Vec3 away = npc.position().subtract(goal);
+            away = away.horizontalDistance() < 1 ? new Vec3(1, 0, 0) : new Vec3(away.x, 0, away.z).normalize();
+            Vec3 near = goal.add(away.scale(12));
+            int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) Math.floor(near.x), (int) Math.floor(near.z));
+            spot = new Vec3(near.x, y, near.z);
+        }
+        if (!level.isLoaded(BlockPos.containing(spot)) && !KinChunks.moveTo(level.getServer(), level, record, spot, Rules.current())) return;
+        Vec3 room = Mobs.findRoom(level, spot, 3, npc.getDimensions(npc.getPose()));
+        npc.appearAt(room);
+        record.pos = npc.blockPosition();
+    }
+}
