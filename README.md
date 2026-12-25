@@ -16,7 +16,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   5 kin, off while nobody is online). The square moves with them and is saved with the world. A sleeping kin can be
   woken up this way when it wants to do something.
 
-## Step 2 (this version): working together
+## Step 2: working together
 
 - **Pitching in.** A kin notices a player within 48 blocks who is chopping trees, mining or farming (a few logs, stone or
   ripe crops in a row), walks over and does the same beside them with its Mobwright job. What it gathers goes into
@@ -31,13 +31,30 @@ work is shared out so two kin don't do the same thing, and each one carries out 
 - **Leave me alone.** `/kin help off` stops kin coming to help you unasked; asking one along still works.
   `/kin help on` turns it back on.
 
+## Step 3 (this version): putting up buildings
+
+- **A list of buildings.** Give a kin `"builds": ["cottage", "shed"]` in kin.json, with buildings from
+  `config/mobwright/buildings` (Mobwright's `/mobwright building save` makes your own). It puts them up near its home
+  one after the other, when nothing more urgent comes up: diligent kin get to it sooner. Write one as
+  `{ "building": "shed", "turn": 90, "materials": false }` to turn it, or to build it without blocks.
+- **Its own place.** It picks fairly flat, open ground within 24 blocks of its home: no trees, no water, nothing anybody
+  made, not on its home and not on another building. Mobwright's builder job does the building, so `/mobwright task list`
+  shows how far along it is.
+- **Crafting.** It crafts what it needs from the chests at home, like a player at a crafting table: logs into planks,
+  planks into stairs, doors, slabs, chests.
+- **Gathering for it.** What it's short of in wood and stone it goes and gets, on top of what it keeps for itself, and
+  the right kind: spruce stairs take spruce logs, so it looks for spruce trees, and oak in the chest doesn't count.
+- **Asking.** What it can't make or gather, like glass, torches or a bed, it builds around, and then asks in chat:
+  "I need 1 Red Bed, 5 Glass Pane and 2 Torch to finish the cottage. Could someone put some in my chest?" It looks
+  again every two minutes, and asks again at most every ten.
+
 ## Making an NPC kin
 
 Make a Mobwright NPC as usual (config/mobwright/npcs), place it where its chests are, and name its id in
 `config/kinwright/kin.json`:
 
 ```json
-{ "kin": { "settler": { "diligent": 0.7, "caring": 0.5, "wants": { "wood": 64, "stone": 64, "food": 16 } } } }
+{ "kin": { "settler": { "diligent": 0.7, "caring": 0.5, "wants": { "wood": 64, "stone": 64, "food": 16 }, "builds": ["cottage"] } } }
 ```
 
 Then `/kin reload`. Settings for the director, helping and chunk loading are in `serverconfig/kinwright-server.toml`.

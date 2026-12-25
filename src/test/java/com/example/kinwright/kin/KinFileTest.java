@@ -50,4 +50,31 @@ class KinFileTest {
         assertTrue(problems.stream().anyMatch(problem -> problem.contains("'speed' isn't an option")));
         assertTrue(problems.stream().anyMatch(problem -> problem.contains("'broken' needs { }")));
     }
+
+    @Test
+    void readsBuildings() {
+        List<String> problems = new ArrayList<>();
+        Map<String, KinSettings> kin = KinFile.parse("""
+                { "kin": { "settler": { "builds": ["cottage", { "building": "shed", "turn": 90, "materials": false },
+                                                   { "building": "barn", "turn": 45 }, "Big House", 7, { "turn": 180 }] } } }
+                """, problems);
+        assertEquals(List.of(new KinSettings.BuildPlan("cottage", 0, true), new KinSettings.BuildPlan("shed", 90, false),
+                new KinSettings.BuildPlan("barn", 0, true)), kin.get("settler").builds());
+        assertEquals(4, problems.size(), problems.toString());
+        assertTrue(problems.stream().anyMatch(problem -> problem.contains("turn must be 0, 90, 180 or 270")));
+        assertTrue(problems.stream().anyMatch(problem -> problem.contains("'Big House' isn't a building name")));
+        assertTrue(problems.stream().anyMatch(problem -> problem.contains("each build is a building's name")));
+        assertTrue(problems.stream().anyMatch(problem -> problem.contains("needs \"building\"")));
+        assertEquals(List.of(), KinSettings.DEFAULT.builds(), "nobody builds unless told to");
+    }
+
+    @Test
+    void remembersItsBuildings() {
+        KinRecord record = new KinRecord(new UUID(3, 4), "settler", net.minecraft.world.level.Level.OVERWORLD,
+                net.minecraft.core.BlockPos.ZERO, net.minecraft.core.BlockPos.ZERO, 5);
+        record.builds.put(KinRecord.buildKey(0, "cottage"), new KinRecord.Built("cottage", new net.minecraft.core.BlockPos(4, 64, -9), 90, 12, false));
+        record.builds.put(KinRecord.buildKey(1, "shed"), new KinRecord.Built("shed", new net.minecraft.core.BlockPos(1, 2, 3), 0, -1, true));
+        KinRecord again = KinRecord.load(record.save());
+        assertEquals(record.builds, again.builds);
+    }
 }

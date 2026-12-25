@@ -41,6 +41,18 @@ public final class Brain {
     /** When it last said out loud that it's helping, and with what. */
     long spokeAt = Long.MIN_VALUE / 2;
     @Nullable Activity saidFor;
+    /** It ran out of something for this building that it can't make: it waits until then, and says what for. */
+    final Map<String, Long> buildWaitUntil = new java.util.HashMap<>();
+    String buildWaitWhy = "";
+    /** How much of each supply its building still takes, from the last think. */
+    Map<Supply, Integer> forBuild = Map.of();
+    /** What it last asked players to bring, and when. */
+    String buildAsked = "";
+    long buildAskedAt = Long.MIN_VALUE / 2;
+    /** Where its next building would go, looked for again every minute like {@link #site}. */
+    @Nullable private BuildSites.Site buildSite;
+    @Nullable private String buildSiteFor;
+    private long buildSiteAt;
     /** What it thought of last time, best first, for /kin why. */
     List<Option> lastOptions = List.of();
     private final Map<Supply, Sites.Site> sites = new EnumMap<>(Supply.class);
@@ -75,6 +87,15 @@ public final class Brain {
             sitesAt = now;
         }
         return sites.computeIfAbsent(supply, each -> find.get());
+    }
+
+    BuildSites.Site buildSite(String key, long now, java.util.function.Supplier<BuildSites.Site> find) {
+        if (buildSite == null || !key.equals(buildSiteFor) || now - buildSiteAt > SITES_FOR) {
+            buildSite = find.get();
+            buildSiteFor = key;
+            buildSiteAt = now;
+        }
+        return buildSite;
     }
 
     /** That place had nothing: it looks again next time. */

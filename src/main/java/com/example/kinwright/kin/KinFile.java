@@ -27,9 +27,9 @@ import java.util.Map;
 public final class KinFile {
     private static final String EXAMPLE = """
             {
-              "_help": "Each key under 'kin' is the id of a Mobwright NPC (from config/mobwright/npcs). Every NPC of that id becomes kin: the director tells it what to do next. diligent and caring go from 0 to 1; leave them out and each NPC gets its own. wants is how much of each supply (wood, stone, food) it likes to keep in the chests near its home. After a change: /kin reload",
+              "_help": "Each key under 'kin' is the id of a Mobwright NPC (from config/mobwright/npcs). Every NPC of that id becomes kin: the director tells it what to do next. diligent and caring go from 0 to 1; leave them out and each NPC gets its own. wants is how much of each supply (wood, stone, food) it likes to keep in the chests near its home. builds are Mobwright buildings (config/mobwright/buildings) it puts up near its home, one after the other. After a change: /kin reload",
               "kin": {
-                "_example_settler": { "diligent": 0.7, "caring": 0.5, "wants": { "wood": 64, "stone": 64, "food": 16 } }
+                "_example_settler": { "diligent": 0.7, "caring": 0.5, "wants": { "wood": 64, "stone": 64, "food": 16 }, "builds": ["cottage"] }
               }
             }
             """;
@@ -111,13 +111,53 @@ public final class KinFile {
             } else if (options.has("wants")) {
                 problems.add("kin '" + id + "': wants is written like { \"wood\": 64 }");
             }
+            List<KinSettings.BuildPlan> builds = builds(options, id, problems);
             for (String key : options.keySet()) {
-                if (!List.of("diligent", "caring", "wants").contains(key) && !key.startsWith("_"))
-                    problems.add("kin '" + id + "': '" + key + "' isn't an option. Available: diligent, caring, wants");
+                if (!List.of("diligent", "caring", "wants", "builds").contains(key) && !key.startsWith("_"))
+                    problems.add("kin '" + id + "': '" + key + "' isn't an option. Available: diligent, caring, wants, builds");
             }
-            result.put(id, new KinSettings(diligent, caring, wants));
+            result.put(id, new KinSettings(diligent, caring, wants, builds));
         }
         return result;
+    }
+
+    /** "builds": ["cottage", { "building": "shed", "turn": 90, "materials": false }] */
+    private static List<KinSettings.BuildPlan> builds(JsonObject options, String id, List<String> problems) {
+        if (!options.has("builds")) return List.of();
+        if (!options.get("builds").isJsonArray()) {
+            problems.add("kin '" + id + "': builds is a list, like [\"cottage\"]");
+            return List.of();
+        }
+        List<KinSettings.BuildPlan> builds = new ArrayList<>();
+        for (JsonElement each : options.getAsJsonArray("builds")) {
+            String building = null;
+            int turn = 0;
+            boolean materials = true;
+            if (each.isJsonPrimitive() && each.getAsJsonPrimitive().isString()) {
+                building = each.getAsString();
+            } else if (each.isJsonObject()) {
+                JsonObject plan = each.getAsJsonObject();
+                building = plan.has("building") && plan.get("building").isJsonPrimitive() ? plan.get("building").getAsString() : null;
+                if (plan.has("turn")) {
+                    turn = plan.get("turn").isJsonPrimitive() && plan.get("turn").getAsJsonPrimitive().isNumber() ? plan.get("turn").getAsInt() : -1;
+                    if (turn != 0 && turn != 90 && turn != 180 && turn != 270) {
+                        problems.add("kin '" + id + "': turn must be 0, 90, 180 or 270");
+                        turn = 0;
+                    }
+                }
+                if (plan.has("materials")) materials = !plan.get("materials").isJsonPrimitive() || plan.get("materials").getAsBoolean();
+                if (building == null) problems.add("kin '" + id + "': a build written with { } needs \"building\": \"name\"");
+            } else {
+                problems.add("kin '" + id + "': each build is a building's name, or { \"building\": \"name\", \"turn\": 90 }");
+            }
+            if (building == null) continue;
+            if (!building.matches("[a-z0-9_-]+")) {
+                problems.add("kin '" + id + "': '" + building + "' isn't a building name. They're like cottage or my_house");
+                continue;
+            }
+            builds.add(new KinSettings.BuildPlan(building, turn, materials));
+        }
+        return List.copyOf(builds);
     }
 
     @Nullable

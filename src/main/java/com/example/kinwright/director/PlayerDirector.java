@@ -10,6 +10,8 @@ import com.example.kinwright.kin.KinSettings;
 import com.example.mobwright.mob.Mobs;
 import com.example.mobwright.npc.NpcEntity;
 import com.example.mobwright.npc.Role;
+import com.example.mobwright.work.BuildTask;
+import com.example.mobwright.work.Job;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.MinecraftServer;
@@ -17,10 +19,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -72,6 +76,8 @@ public final class PlayerDirector {
     /** It says out loud that it's helping with something else at most this often, and the same thing again after {@link #SPEAK_AGAIN_TICKS}. */
     private static final int SPEAK_TICKS = 15 * 20;
     private static final int SPEAK_AGAIN_TICKS = 5 * 60 * 20;
+    /** It asks for the same blocks again at most this often. */
+    private static final int ASK_FOR_BLOCKS_AGAIN_TICKS = 10 * 60 * 20;
     /** Clicks on the same kin closer together than this are one click. */
     private static final int ASK_AGAIN_TICKS = 20;
 
@@ -203,13 +209,28 @@ public final class PlayerDirector {
             }
             Map<Supply, Double> needs = new EnumMap<>(Supply.class);
             Map<Supply, String> noSite = new EnumMap<>(Supply.class);
+            Scoring.BuildView build = null;
             if (npc != null) {
                 record.pos = npc.blockPosition();
                 notice(npc, record, now);
                 progress(npc, record, brain, rules, now);
                 Map<Supply, Integer> have = Supplies.count(level, record.base, rules.chestRange(), npc.worker().bags());
+                Builds.Next next = Builds.next(record, settings);
+                brain.forBuild = Map.of();
+                Map<Supply, Double> forBuild = Map.of();
+                Block log = null;
+                if (next != null) {
+                    BuildLook look = lookAt(level, record, brain, next, have, stores(level, record, npc, rules), now);
+                    build = look.view();
+                    forBuild = look.need();
+                    brain.forBuild = look.toFetch();
+                    log = forBuild.getOrDefault(Supply.WOOD, 0.0) > 0 ? look.log() : null;
+                }
+                Block buildLog = log;
+                boolean woodForItself = have.get(Supply.WOOD) < settings.wants(Supply.WOOD);
                 for (Supply supply : Supply.values()) {
-                    double need = Supplies.need(have.get(supply), settings.wants(supply));
+                    // What it keeps for itself, or what its building still takes of the right kind, whichever is more.
+                    double need = Math.max(Supplies.need(have.get(supply), settings.wants(supply)), forBuild.getOrDefault(supply, 0.0));
                     needs.put(supply, need);
                     record.needs.put(supply, need);
                     if (need <= 0) continue;
@@ -217,7 +238,12 @@ public final class PlayerDirector {
                         noSite.put(supply, "it found nothing the last time it went");
                         continue;
                     }
-                    Sites.Site site = brain.site(supply, now, () -> Sites.find(level, supply, record.base, rules.siteRange()));
+                    // For its building it needs the right kind of tree; for itself, any kind does.
+                    Sites.Site site = brain.site(supply, now, () -> {
+                        if (supply != Supply.WOOD || buildLog == null) return Sites.find(level, supply, record.base, rules.siteRange());
+                        Sites.Site right = Sites.find(level, supply, record.base, rules.siteRange(), buildLog);
+                        return right.pos() == null && woodForItself ? Sites.find(level, supply, record.base, rules.siteRange()) : right;
+                    });
                     if (site.pos() == null) noSite.put(supply, site.whyNot());
                 }
             } else if (now >= brain.noWakeUntil) {
@@ -238,7 +264,7 @@ public final class PlayerDirector {
             }
             KinSettings.Traits traits = settings.traits(record.id);
             String current = brain.goal.kind() == Option.Kind.IDLE ? null : brain.goal.key();
-            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now));
+            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now), build);
             if (npc != null) list = Scoring.tooHurtToFight(list, npc.getHealth() / npc.getMaxHealth());
             brain.lastOptions = list;
             options.put(record.id, list);
@@ -338,7 +364,7 @@ public final class PlayerDirector {
                 }
                 int want = KinFile.of(record.npcId).wants(pick.supply());
                 double need = record.needs.getOrDefault(pick.supply(), 1.0);
-                brain.amount = Math.max(4, Math.min(MOST_PER_TRIP, (int) Math.ceil(need * want)));
+                brain.amount = Math.max(4, Math.min(MOST_PER_TRIP, Math.max((int) Math.ceil(need * want), brain.forBuild.getOrDefault(pick.supply(), 0))));
                 brain.target = site.pos();
                 brain.setPhase(Phase.GO, now);
                 npc.setRoleOverride(homeWorker(rules));
@@ -350,6 +376,7 @@ public final class PlayerDirector {
                 npc.setRoleOverride(homeWorker(rules));
                 say(npc, brain, "I'm going to see how " + pick.playerName() + " is doing.");
             }
+            case BUILD -> startBuilding(npc, record, brain, pick, rules, now);
             case HELP -> {
                 brain.player = pick.player();
                 brain.setPhase(Phase.JOIN, now);
@@ -357,6 +384,124 @@ public final class PlayerDirector {
                 say(npc, brain, pick.activity() == Activity.FOLLOWING ? "I'm coming along with " + pick.playerName() + "."
                         : "I'm going to help " + pick.playerName() + " " + pick.activity().helping() + ".");
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ building
+
+    /** @param log the kind of tree its building needs, or null */
+    private record BuildLook(Scoring.BuildView view, Map<Supply, Double> need, Map<Supply, Integer> toFetch, @Nullable Block log) {}
+
+    /** The chests at home, and its bags. */
+    private static List<Container> stores(ServerLevel level, KinRecord record, NpcEntity npc, Rules rules) {
+        List<Container> stores = new ArrayList<>(Supplies.chests(level, record.base, rules.chestRange()));
+        stores.add(npc.worker().bags());
+        return stores;
+    }
+
+    /** Whether it can get on with its next building, and how much wood and stone that still takes. */
+    private static BuildLook lookAt(ServerLevel level, KinRecord record, Brain brain, Builds.Next next, Map<Supply, Integer> have,
+                                    List<Container> stores, long now) {
+        String name = next.plan().building();
+        BlockPos center = next.built() != null ? next.built().center() : null;
+        if (center == null) {
+            BuildSites.Site site = brain.buildSite(next.key(), now,
+                    () -> BuildSites.find(level, name, next.plan().turn(), record.base, Builds.RANGE, Builds.taken(level)));
+            if (site.pos() == null) return new BuildLook(new Scoring.BuildView(next.key(), name, false, "but " + site.whyNot()), Map.of(), Map.of(), null);
+            center = site.pos();
+        }
+        Builds.Needs needs = Builds.needs(level, next, center, stores);
+        if (brain.buildWaitUntil.getOrDefault(next.key(), Long.MIN_VALUE) > now) {
+            return new BuildLook(new Scoring.BuildView(next.key(), name, false, "but it's waiting: " + brain.buildWaitWhy), needs.need(), needs.toFetch(), needs.log());
+        }
+        // Only things it can't make are left: it goes and asks for them (and then waits a while). And once it's at it, it
+        // finds out by itself when it's stuck.
+        boolean asking = needs.toFetch().isEmpty() && !needs.cantMake().isEmpty();
+        boolean atIt = brain.phase == Phase.BUILD && next.key().equals(brain.goal.build());
+        boolean ready = needs.ready() || asking || atIt;
+        String why = asking ? "and to ask for " + needs.cantMakeText() + ", which it can't make" : "";
+        if (!ready) {
+            List<String> more = new ArrayList<>();
+            needs.toFetch().forEach((supply, amount) -> more.add(amount + " " + supply.id()));
+            why = !more.isEmpty() ? "once it has " + String.join(" and ", more) + " more"
+                    : "but it needs " + needs.cantMakeText() + ", which it can't make";
+        }
+        return new BuildLook(new Scoring.BuildView(next.key(), name, ready, why), needs.need(), needs.toFetch(), needs.log());
+    }
+
+    private static Role.Worker builder() {
+        return new Role.Worker(List.of(new Job.Builder()), 16, null, "", 1, "How is the building going?");
+    }
+
+    private static void startBuilding(NpcEntity npc, KinRecord record, Brain brain, Option pick, Rules rules, long now) {
+        ServerLevel level = (ServerLevel) npc.level();
+        KinSettings settings = KinFile.of(record.npcId);
+        Builds.Next next = settings == null ? null : Builds.next(record, settings);
+        if (next == null || !next.key().equals(pick.build())) {
+            brain.goal = Option.idle(Scoring.IDLE, "that building is done");
+            return;
+        }
+        String name = next.plan().building();
+        KinRecord.Built built = next.built();
+        if (built == null) {
+            BuildSites.Site site = brain.buildSite(next.key(), now, () -> new BuildSites.Site(null, "not looked yet"));
+            if (site.pos() == null) {
+                brain.goal = Option.idle(Scoring.IDLE, "no place to build");
+                return;
+            }
+            built = Builds.begin(level, record, next, site.pos());
+            Lines.say(npc, "I'm going to build a " + name + " by my home.");
+        } else if (Builds.task(level, built) == null) {
+            // Taken off the task board before it was done, or done while it wasn't looking: Mobwright finds out which.
+            built = Builds.begin(level, record, next, built.center());
+        }
+        BuildTask task = Builds.task(level, built);
+        if (task != null) Builds.craftParts(level, task, stores(level, record, npc, rules));
+        npc.setHome(record.base);
+        npc.setRoleOverride(builder());
+        brain.setPhase(Phase.BUILD, now);
+        brain.idleThinks = 0;
+        say(npc, brain, "I'm building the " + name + ".");
+    }
+
+    /** Called at every think while it builds. */
+    private static void keepBuilding(NpcEntity npc, KinRecord record, Brain brain, Rules rules, long now) {
+        ServerLevel level = (ServerLevel) npc.level();
+        String key = brain.goal.build();
+        KinRecord.Built built = key == null ? null : record.builds.get(key);
+        if (built == null) {
+            finish(npc, brain, now, "Never mind.");
+            return;
+        }
+        BuildTask task = Builds.task(level, built);
+        if (task == null) {
+            record.builds.put(key, built.done());
+            KinData.of(level.getServer()).setDirty();
+            Lines.say(npc, "The " + built.building() + " is finished!");
+            finish(npc, brain, now, "I just finished the " + built.building() + ".");
+            return;
+        }
+        List<Container> stores = stores(level, record, npc, rules);
+        Builds.craftParts(level, task, stores);
+        brain.idleThinks = npc.worker().isBusy() ? 0 : brain.idleThinks + 1;
+        if (brain.idleThinks >= 3 && task.problem() != null) {
+            Map<net.minecraft.world.item.Item, Integer> cantMake = Builds.needs(level, task.missing(), stores).cantMake();
+            String why = cantMake.isEmpty() ? task.problem()
+                    : "I need " + Builds.listOf(cantMake) + " to finish the " + built.building() + ". Could someone put some in my chest?";
+            // Out loud only now and then: it looks again every few minutes.
+            if (!why.equals(brain.buildAsked) || now - brain.buildAskedAt > ASK_FOR_BLOCKS_AGAIN_TICKS) {
+                Lines.say(npc, why);
+                brain.buildAsked = why;
+                brain.buildAskedAt = now;
+            }
+            brain.buildWaitUntil.put(key, now + Builds.WAIT_TICKS);
+            brain.buildWaitWhy = why;
+            finish(npc, brain, now, why);
+        } else if (brain.idleThinks >= 12) {
+            // Nothing to do and nothing wrong: the rest is out of reach, where nobody is.
+            brain.buildWaitUntil.put(key, now + Builds.WAIT_TICKS);
+            brain.buildWaitWhy = "part of it is where it can't get right now";
+            finish(npc, brain, now, "I'll get back to the " + built.building() + " later.");
         }
     }
 
@@ -410,6 +555,7 @@ public final class PlayerDirector {
             case VISIT, CHAT, JOIN, FOLLOW -> {
                 if (playerOf(npc, brain) == null) goHome(npc, record, brain, now, "I couldn't find them. I'm going home.");
             }
+            case BUILD -> keepBuilding(npc, record, brain, rules, now);
             case HELP -> {
                 ServerPlayer player = playerOf(npc, brain);
                 if (player == null) {

@@ -21,7 +21,9 @@ public enum Phase {
     /** Working beside a player with a Mobwright job, or guarding them in a fight. */
     HELP(false),
     /** Coming along with a player who asked it to, while they aren't busy with anything it can help with. */
-    FOLLOW(true);
+    FOLLOW(true),
+    /** Putting up a building with Mobwright's builder job, near its home. */
+    BUILD(false);
 
     /** Whether {@link DirectorGoal} is in charge of it, instead of Mobwright's own goals. */
     public final boolean directed;

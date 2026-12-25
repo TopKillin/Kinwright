@@ -69,6 +69,10 @@ class SitesTest {
                     + (level.getChunkSource().getChunkNow(foot.getX() >> 4, foot.getZ() >> 4) != null) + ", trunk check: " + Sites.trunkAt(level.getChunkAt(foot), foot.getX() & 15, foot.getZ() & 15)
                     + ", below: " + level.getBlockState(foot.below()) + ", sides: " + java.util.Arrays.stream(net.minecraft.core.Direction.values()).map(side -> level.getBlockState(foot.relative(side)).getBlock().getDescriptionId()).toList());
             assertTrue(site.pos().distManhattan(foot) <= 3, site.pos() + " is beside the tree at " + foot);
+            Sites.Site spruce = Sites.find(level, Supply.WOOD, base, 64, Blocks.SPRUCE_LOG);
+            assertNull(spruce.pos(), "an oak is no good for spruce planks");
+            assertEquals("there are no spruce log trees nearby", spruce.whyNot());
+            assertNotNull(Sites.find(level, Supply.WOOD, base, 64, Blocks.OAK_LOG).pos());
             for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) level.setChunkForced((base.getX() >> 4) + x, (base.getZ() >> 4) + z, false);
             level.setBlock(foot.below(), Blocks.GRASS_BLOCK.defaultBlockState(), 2);
         });

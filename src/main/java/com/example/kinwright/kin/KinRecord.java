@@ -12,6 +12,7 @@ import net.minecraft.world.level.Level;
 
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -37,6 +38,8 @@ public final class KinRecord {
     public final Map<Supply, Double> needs = new EnumMap<>(Supply.class);
     /** The chunks it keeps loaded now, as {@link net.minecraft.world.level.ChunkPos#toLong()}. */
     public final LongSet chunks = new LongOpenHashSet();
+    /** Its buildings, by {@link #buildKey}: where each one goes, and whether it's done. */
+    public final Map<String, Built> builds = new LinkedHashMap<>();
     /** What it was doing, for /kin list while it isn't loaded. */
     public String doing = "Settling in.";
 
@@ -48,6 +51,21 @@ public final class KinRecord {
         this.base = base;
         this.since = since;
     }
+
+    /**
+     * One of the buildings in its file, once it has picked where it goes.
+     *
+     * @param task     its number on Mobwright's task board, or -1 if it isn't there (yet)
+     * @param finished all of it is built
+     */
+    public record Built(String building, BlockPos center, int turn, int task, boolean finished) {
+        public Built withTask(int task) { return new Built(building, center, turn, task, finished); }
+
+        public Built done() { return new Built(building, center, turn, -1, true); }
+    }
+
+    /** The plans in its file are told apart by their place in the list, so two cottages are two buildings. */
+    public static String buildKey(int index, String building) { return index + ":" + building; }
 
     /** When it last saw this player. Players it never met count from the day it became kin. */
     public long lastSaw(UUID player) { return lastSeen.getOrDefault(player, since); }
@@ -67,6 +85,17 @@ public final class KinRecord {
         tag.put("Needs", needTag);
         tag.putLongArray("Chunks", chunks.toLongArray());
         tag.putString("Doing", doing);
+        CompoundTag buildTag = new CompoundTag();
+        builds.forEach((key, built) -> {
+            CompoundTag each = new CompoundTag();
+            each.putString("Building", built.building());
+            each.putLong("Center", built.center().asLong());
+            each.putInt("Turn", built.turn());
+            each.putInt("Task", built.task());
+            each.putBoolean("Finished", built.finished());
+            buildTag.put(key, each);
+        });
+        tag.put("Builds", buildTag);
         return tag;
     }
 
@@ -83,6 +112,12 @@ public final class KinRecord {
         }
         for (long chunk : tag.getLongArray("Chunks")) record.chunks.add(chunk);
         record.doing = tag.getString("Doing");
+        CompoundTag buildTag = tag.getCompound("Builds");
+        for (String key : buildTag.getAllKeys()) {
+            CompoundTag each = buildTag.getCompound(key);
+            record.builds.put(key, new Built(each.getString("Building"), BlockPos.of(each.getLong("Center")), each.getInt("Turn"),
+                    each.getInt("Task"), each.getBoolean("Finished")));
+        }
         return record;
     }
 

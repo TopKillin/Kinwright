@@ -28,6 +28,6 @@ side = "BOTH"
 [[dependencies.${mod_id}]]
 modId = "mobwright"
 type = "required"
-versionRange = "[0.1.0-beta.3,)"
+versionRange = "[0.1.0-beta.4,)"
 ordering = "AFTER"
 side = "BOTH"

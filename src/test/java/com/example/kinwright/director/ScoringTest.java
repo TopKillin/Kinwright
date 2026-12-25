@@ -234,4 +234,30 @@ class ScoringTest {
         }
         assertTrue(Scoring.share(options, names).values().stream().allMatch(option -> option.key().equals("help:" + ALEX + ":fighting")));
     }
+
+    private static List<Option> withBuild(Map<Supply, Double> needs, Scoring.BuildView build, KinSettings.Traits traits, String current) {
+        return Scoring.options(kin(), traits, needs, Map.of(), List.of(), NOW, RULES, current, null, build);
+    }
+
+    @Test
+    void buildsWhenThereIsNothingMoreUrgent() {
+        Scoring.BuildView cottage = new Scoring.BuildView("0:cottage", "cottage", true, "");
+        assertEquals(Option.Kind.BUILD, withBuild(needs(0, 0, 0), cottage, KEEN, null).get(0).kind());
+        assertEquals("build:0:cottage", withBuild(needs(0, 0, 0), cottage, KEEN, null).get(0).key());
+        assertEquals("build cottage", withBuild(needs(0, 0, 0), cottage, KEEN, null).get(0).label());
+        assertEquals(Option.Kind.GATHER, withBuild(needs(1, 0, 0), cottage, KEEN, null).get(0).kind(), "an empty chest comes first");
+        assertEquals(Option.Kind.BUILD, withBuild(needs(1, 0, 0), cottage, KEEN, "build:0:cottage").get(0).kind(), "unless it's already at it");
+        Option lazy = withBuild(needs(0, 0, 0), cottage, new KinSettings.Traits(0, 0.5), null).get(0);
+        Option keen = withBuild(needs(0, 0, 0), cottage, new KinSettings.Traits(1, 0.5), null).get(0);
+        assertTrue(keen.score() > lazy.score() && lazy.score() > Scoring.IDLE, "diligent kin are keener, but all of them build");
+    }
+
+    @Test
+    void doesntBuildWhatItCantGetOnWith() {
+        Scoring.BuildView waiting = new Scoring.BuildView("0:cottage", "cottage", false, "once it has 20 wood more");
+        Option build = withBuild(needs(0, 0, 0), waiting, KEEN, null).stream().filter(option -> option.kind() == Option.Kind.BUILD).findFirst().orElseThrow();
+        assertEquals(0, build.score());
+        assertTrue(build.why().contains("20 wood"), build.why());
+        assertEquals(Option.Kind.IDLE, withBuild(needs(0, 0, 0), waiting, KEEN, null).get(0).kind());
+    }
 }

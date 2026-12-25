@@ -119,6 +119,138 @@ class KinGameTest {
         return count;
     }
 
+    private static void builder(String building, boolean materials) {
+        Map<Supply, Integer> wants = new EnumMap<>(Supply.class);
+        for (Supply supply : Supply.values()) wants.put(supply, 0);
+        KinFile.use(Map.of("settler", new KinSettings(1.0, 0.0, wants, List.of(new KinSettings.BuildPlan(building, 0, materials)))));
+    }
+
+    /**
+     * Saves a little building of 3 by 3: a floor of planks, with these blocks on top of it in the corners. It's made out
+     * of the way, and taken down again.
+     */
+    private void saveBuilding(String name, net.minecraft.world.level.block.Block... corners) {
+        game.run(level -> {
+            BlockPos from = new BlockPos(-14, -61, -14);
+            for (int x = 0; x < 3; x++) for (int z = 0; z < 3; z++) level.setBlock(from.offset(x, 0, z), Blocks.OAK_PLANKS.defaultBlockState(), 2);
+            BlockPos[] spots = {from.offset(0, 1, 0), from.offset(2, 1, 0), from.offset(0, 1, 2), from.offset(2, 1, 2)};
+            for (int i = 0; i < corners.length; i++) level.setBlock(spots[i], corners[i].defaultBlockState(), 2);
+            try {
+                com.example.mobwright.work.Buildings.save(level, name, net.minecraft.world.level.levelgen.structure.BoundingBox.fromCorners(from, from.offset(2, 1, 2)));
+            } catch (java.io.IOException e) {
+                throw new RuntimeException(e);
+            }
+            for (int x = 0; x < 3; x++) {
+                for (int z = 0; z < 3; z++) {
+                    level.setBlock(from.offset(x, 0, z), Blocks.GRASS_BLOCK.defaultBlockState(), 2);
+                    level.setBlock(from.offset(x, 1, z), Blocks.AIR.defaultBlockState(), 2);
+                }
+            }
+        });
+    }
+
+    private KinRecord.Built built(NpcEntity npc, String building) {
+        KinRecord record = KinData.of(game.server()).get(npc.getUUID());
+        return record == null ? null : record.builds.get(KinRecord.buildKey(0, building));
+    }
+
+    @Test
+    void putsUpABuildingForFree() {
+        BlockPos base = new BlockPos(36, -60, 24);
+        saveBuilding("kin_free_hut", Blocks.OAK_LOG, Blocks.OAK_LOG, Blocks.OAK_LOG, Blocks.OAK_LOG);
+        builder("kin_free_hut", false);
+        Rules.testing = FAST;
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc) != null && PlayerDirector.brainOf(npc).goal().kind() == Option.Kind.BUILD),
+                "it decides to build. It thinks: " + game.call(level -> PlayerDirector.brainOf(npc).lastOptions()));
+        KinRecord.Built started = game.call(level -> built(npc, "kin_free_hut"));
+        assertNotNull(started, "it picked a place");
+        assertTrue(started.center().distManhattan(new BlockPos(base.getX(), -61, base.getZ())) <= 2 * (Builds.RANGE + 1));
+        assertEquals(-61, started.center().getY(), "on the ground, so its floor is the ground");
+        assertTrue(Math.abs(started.center().getX() - base.getX()) > 2 || Math.abs(started.center().getZ() - base.getZ()) > 2, "not where it lives");
+        assertTrue(game.waitFor(3000, () -> built(npc, "kin_free_hut").finished()),
+                "it builds it. It is: " + game.call(level -> npc.worker().status()));
+        game.run(level -> {
+            BlockPos center = started.center();
+            assertTrue(level.getBlockState(center).is(Blocks.OAK_PLANKS), "the floor is there");
+            assertTrue(level.getBlockState(center.offset(-1, 1, -1)).is(Blocks.OAK_LOG), "and the corners");
+            assertTrue(level.getBlockState(center.offset(1, 1, 1)).is(Blocks.OAK_LOG));
+        });
+        assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc).goal().kind() != Option.Kind.BUILD), "and then it's done with it");
+    }
+
+    @Test
+    void craftsWhatItBuildsWith() {
+        BlockPos base = new BlockPos(36, -60, 60);
+        BlockPos chest = base.offset(2, 0, 0);
+        saveBuilding("kin_stair_hut", Blocks.OAK_STAIRS, Blocks.OAK_STAIRS);
+        builder("kin_stair_hut", true);
+        Rules.testing = FAST;
+        game.run(level -> {
+            level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
+            ((Container) level.getBlockEntity(chest)).setItem(0, new ItemStack(Items.OAK_LOG, 8));
+        });
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(3000, () -> built(npc, "kin_stair_hut") != null && built(npc, "kin_stair_hut").finished()),
+                "it makes planks and stairs from the logs, and builds with them. It is: " + game.call(level -> npc.worker().status())
+                        + ". It thinks: " + game.call(level -> PlayerDirector.brainOf(npc).lastOptions()));
+        BlockPos center = game.call(level -> built(npc, "kin_stair_hut").center());
+        game.run(level -> {
+            assertTrue(level.getBlockState(center).is(Blocks.OAK_PLANKS));
+            assertTrue(level.getBlockState(center.offset(-1, 1, -1)).is(Blocks.OAK_STAIRS), "stairs in the corners");
+            // 9 planks and 2 stairs (6 planks, which make 4) is 15 planks: 4 logs.
+            assertEquals(4, count((Container) level.getBlockEntity(chest), Items.OAK_LOG), "it used what it needed, no more");
+        });
+    }
+
+    @Test
+    void getsTheRightKindOfWood() {
+        BlockPos base = new BlockPos(40, -60, -8);
+        BlockPos chest = base.offset(2, 0, 0);
+        saveBuilding("kin_oak_hut");
+        builder("kin_oak_hut", true);
+        Rules.testing = FAST;
+        game.run(level -> {
+            level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
+            ((Container) level.getBlockEntity(chest)).setItem(0, new ItemStack(Items.SPRUCE_LOG, 8));
+            tree(level, base.offset(-12, 0, 6));
+        });
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(400, () -> PlayerDirector.brainOf(npc) != null && PlayerDirector.brainOf(npc).goal().kind() == Option.Kind.GATHER),
+                "spruce logs don't make oak planks, so it goes for oak. It thinks: " + game.call(level -> PlayerDirector.brainOf(npc).lastOptions()));
+        assertTrue(game.waitFor(4000, () -> built(npc, "kin_oak_hut") != null && built(npc, "kin_oak_hut").finished()),
+                "and builds with it. It is: " + game.call(level -> npc.worker().status()) + ". It thinks: "
+                        + game.call(level -> PlayerDirector.brainOf(npc).lastOptions()));
+        game.run(level -> assertEquals(8, count((Container) level.getBlockEntity(chest), Items.SPRUCE_LOG), "the spruce is still there"));
+    }
+
+    @Test
+    void asksForWhatItCantMake() {
+        BlockPos base = new BlockPos(36, -60, 96);
+        BlockPos chest = base.offset(2, 0, 0);
+        saveBuilding("kin_glass_hut", Blocks.GLASS);
+        builder("kin_glass_hut", true);
+        Rules.testing = FAST;
+        game.run(level -> {
+            level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
+            ((Container) level.getBlockEntity(chest)).setItem(0, new ItemStack(Items.OAK_LOG, 4));
+        });
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(3000, () -> PlayerDirector.brainOf(npc) != null && PlayerDirector.brainOf(npc).buildWaitWhy.contains("Glass")),
+                "it builds what it can, then asks for glass. It is: " + game.call(level -> npc.worker().status() + ", " + PlayerDirector.brainOf(npc).phase()
+                        + ", " + built(npc, "kin_glass_hut") + ", task " + Builds.task(level, built(npc, "kin_glass_hut"))
+                        + ". It thinks: " + PlayerDirector.brainOf(npc).lastOptions()));
+        KinRecord.Built waiting = game.call(level -> built(npc, "kin_glass_hut"));
+        assertFalse(waiting.finished());
+        game.run(level -> assertTrue(level.getBlockState(waiting.center()).is(Blocks.OAK_PLANKS), "the floor is done"));
+        game.run(level -> {
+            ((Container) level.getBlockEntity(chest)).setItem(1, new ItemStack(Items.GLASS));
+            PlayerDirector.brainOf(npc).buildWaitUntil.clear(); // instead of waiting two minutes to look again
+        });
+        assertTrue(game.waitFor(2000, () -> built(npc, "kin_glass_hut").finished()), "someone brought glass, so it finishes");
+        game.run(level -> assertTrue(level.getBlockState(waiting.center().offset(-1, 1, -1)).is(Blocks.GLASS)));
+    }
+
     @Test
     void cutsWoodAndBringsItHome() {
         BlockPos base = new BlockPos(8, -60, 8);
@@ -242,7 +374,9 @@ class KinGameTest {
         assertTrue(game.waitFor(600, () -> PlayerDirector.brainOf(npc).phase() == Phase.HELP),
                 "it comes over to help. It is: " + game.call(level -> PlayerDirector.brainOf(npc).goal().label() + ", " + PlayerDirector.brainOf(npc).phase()));
         assertEquals("help:" + alex.getUUID() + ":chopping", PlayerDirector.brainOf(npc).goal().key());
-        assertTrue(game.call(level -> (double) npc.distanceTo(alex)) < 8, "beside them");
+        // It may already be off to the tree: helpers work within 12 blocks of the player.
+        double apart = game.call(level -> (double) npc.distanceTo(alex));
+        assertTrue(apart <= 13, "beside them, but " + apart + " blocks away");
         // A lumberjack plants a sapling where the trunk stood.
         assertTrue(game.waitFor(1200, () -> !game.server().overworld().getBlockState(tree).is(BlockTags.LOGS)),
                 "and fells the tree next to them. It is: " + game.call(level -> npc.worker().status()));

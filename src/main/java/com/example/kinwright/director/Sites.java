@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -40,16 +41,19 @@ public final class Sites {
     /** How far around a site the Mobwright job works. */
     public static int workRange(Supply supply) { return supply == Supply.FOOD ? FIELDS : 16; }
 
-    public static Site find(ServerLevel level, Supply supply, BlockPos base, int range) {
+    public static Site find(ServerLevel level, Supply supply, BlockPos base, int range) { return find(level, supply, base, range, null); }
+
+    /** @param log for wood: only trees of this kind count. Null for any */
+    public static Site find(ServerLevel level, Supply supply, BlockPos base, int range, @Nullable Block log) {
         return switch (supply) {
-            case WOOD -> bestChunk(level, base, range, true);
-            case STONE -> bestChunk(level, base, range, false);
+            case WOOD -> bestChunk(level, base, range, true, log);
+            case STONE -> bestChunk(level, base, range, false, null);
             case FOOD -> fields(level, base);
         };
     }
 
     /** The loaded chunk with the most trees, or bare stone, for its distance. */
-    private static Site bestChunk(ServerLevel level, BlockPos base, int range, boolean trees) {
+    private static Site bestChunk(ServerLevel level, BlockPos base, int range, boolean trees, @Nullable Block log) {
         BlockPos best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (int cx = (base.getX() - range) >> 4; cx <= (base.getX() + range) >> 4; cx++) {
@@ -62,7 +66,7 @@ public final class Sites {
                 int step = trees ? 1 : 2;
                 for (int x = step - 1; x < 16; x += step) {
                     for (int z = step - 1; z < 16; z += step) {
-                        BlockPos column = trees ? trunkAt(chunk, x, z) : stoneAt(chunk, x, z);
+                        BlockPos column = trees ? trunkAt(chunk, x, z, log) : stoneAt(chunk, x, z);
                         if (column == null) continue;
                         found++;
                         if (column == NO_ROOM) continue;
@@ -82,6 +86,7 @@ public final class Sites {
             }
         }
         if (best != null) return Site.at(best);
+        if (log != null) return Site.none("there are no " + log.getName().getString().toLowerCase(java.util.Locale.ROOT) + " trees nearby");
         return Site.none(trees ? "there are no trees nearby" : "there's no bare stone nearby");
     }
 
@@ -91,11 +96,14 @@ public final class Sites {
      * {@link #NO_ROOM} if it's a trunk with nowhere free beside it.
      */
     @Nullable
-    static BlockPos trunkAt(LevelChunk chunk, int x, int z) {
+    static BlockPos trunkAt(LevelChunk chunk, int x, int z) { return trunkAt(chunk, x, z, null); }
+
+    @Nullable
+    static BlockPos trunkAt(LevelChunk chunk, int x, int z, @Nullable Block kind) {
         BlockState top = chunk.getBlockState(chunk.getPos().getBlockAt(x, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z), z));
         if (!(top.getBlock() instanceof LeavesBlock) || top.getValue(LeavesBlock.PERSISTENT)) return null;
         BlockPos log = chunk.getPos().getBlockAt(x, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
-        if (!chunk.getBlockState(log).is(BlockTags.LOGS)) return null;
+        if (!chunk.getBlockState(log).is(BlockTags.LOGS) || kind != null && !chunk.getBlockState(log).is(kind)) return null;
         while (chunk.getBlockState(log.below()).is(BlockTags.LOGS) && log.getY() > chunk.getMinBuildHeight()) log = log.below();
         if (!chunk.getBlockState(log.below()).is(BlockTags.DIRT)) return null;
         // Near the trunk, in this chunk, with room for its head. Short trees have leaves at head height right beside it.

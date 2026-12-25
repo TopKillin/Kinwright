@@ -4,6 +4,7 @@ import com.example.kinwright.director.Supply;
 
 import javax.annotation.Nullable;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -14,9 +15,22 @@ import java.util.UUID;
  * @param diligent from 0 to 1: how much it cares about full chests. Null: each one of them is a bit different
  * @param caring   from 0 to 1: how much it cares about the players. Null: each one of them is a bit different
  * @param wants    how many of each supply it likes to have at home
+ * @param builds   Mobwright buildings it puts up near its home, one after the other
  */
-public record KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants) {
-    public static final KinSettings DEFAULT = new KinSettings(null, null, defaultWants());
+public record KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants, List<BuildPlan> builds) {
+    public static final KinSettings DEFAULT = new KinSettings(null, null, defaultWants(), List.of());
+
+    public KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants) {
+        this(diligent, caring, wants, List.of());
+    }
+
+    /**
+     * One building from config/mobwright/buildings.
+     *
+     * @param turn      0, 90, 180 or 270 degrees
+     * @param materials false to build it without blocks from the chests
+     */
+    public record BuildPlan(String building, int turn, boolean materials) {}
 
     public static Map<Supply, Integer> defaultWants() {
         Map<Supply, Integer> wants = new EnumMap<>(Supply.class);

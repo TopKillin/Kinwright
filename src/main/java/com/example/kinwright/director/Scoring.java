@@ -88,8 +88,32 @@ public final class Scoring {
     /** @param invitedBy the player who asked it for a hand, or null */
     public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
                                        List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy) {
+        return options(kin, traits, needs, noSite, players, now, rules, current, invitedBy, null);
+    }
+
+    /**
+     * The next of its buildings, as the director sees it.
+     *
+     * @param key   {@link KinRecord#buildKey}
+     * @param ready it has a place for it, and some of what it needs, or can build it for free
+     * @param why   what it's waiting for, if it isn't ready
+     */
+    public record BuildView(String key, String building, boolean ready, String why) {}
+
+    /** What putting up a building is worth: less than an empty chest for a lazy kin, more for a diligent one. */
+    public static final double BUILD = 0.2;
+    public static final double BUILD_DILIGENT = 0.35;
+
+    /** @param build the next building it wants to put up, or null */
+    public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
+                                       List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy,
+                                       @Nullable BuildView build) {
         List<Option> options = new ArrayList<>();
         options.add(Option.idle(IDLE, "nothing better to do"));
+        if (build != null) {
+            options.add(Option.build(build.key(), build.ready() ? BUILD + BUILD_DILIGENT * traits.diligent() : 0,
+                    "wants to build " + build.building() + (build.why().isEmpty() ? "" : ", " + build.why())));
+        }
         for (Map.Entry<Supply, Double> need : needs.entrySet()) {
             if (need.getValue() <= 0) continue;
             Supply supply = need.getKey();

@@ -10,18 +10,27 @@ import java.util.UUID;
  * @param player   whom it would visit or help, for {@link Kind#CHECK_ON} and {@link Kind#HELP}
  * @param score    higher wins. Around 0.15 is "nothing better to do", above 0.8 is urgent
  * @param activity what it would help with, for {@link Kind#HELP}
+ * @param build    which of its buildings, for {@link Kind#BUILD}: {@link com.example.kinwright.kin.KinRecord#buildKey}
  */
 public record Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, String playerName, Reason reason, double score, String why,
-                     @Nullable Activity activity) {
-    public enum Kind { IDLE, GATHER, CHECK_ON, HELP }
+                     @Nullable Activity activity, @Nullable String build) {
+    public enum Kind { IDLE, GATHER, CHECK_ON, HELP, BUILD }
 
     public Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, String playerName, Reason reason, double score, String why) {
-        this(kind, supply, player, playerName, reason, score, why, null);
+        this(kind, supply, player, playerName, reason, score, why, null, null);
     }
+
+    /** Putting up one of the buildings in its file. */
+    public static Option build(String key, double score, String why) {
+        return new Option(Kind.BUILD, null, null, "", Reason.NONE, score, why, null, key);
+    }
+
+    /** The building's name, for {@link Kind#BUILD}. */
+    public String building() { return build == null ? "" : build.substring(build.indexOf(':') + 1); }
 
     /** Helping a player with what they're doing. */
     public static Option help(UUID player, String playerName, Activity activity, double score, String why) {
-        return new Option(Kind.HELP, activity.supply, player, playerName, Reason.NONE, score, why, activity);
+        return new Option(Kind.HELP, activity.supply, player, playerName, Reason.NONE, score, why, activity, null);
     }
 
     /** Why it would go and see a player. */
@@ -36,10 +45,11 @@ public record Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, 
             case GATHER -> "gather:" + supply.id();
             case CHECK_ON -> "check_on:" + player;
             case HELP -> "help:" + player + ":" + activity.id();
+            case BUILD -> "build:" + build;
         };
     }
 
-    public Option withScore(double score, String why) { return new Option(kind, supply, player, playerName, reason, score, why, activity); }
+    public Option withScore(double score, String why) { return new Option(kind, supply, player, playerName, reason, score, why, activity, build); }
 
     /** A few words for /kin list. */
     public String label() {
@@ -48,6 +58,7 @@ public record Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, 
             case GATHER -> "gather " + supply.id();
             case CHECK_ON -> "check on " + playerName;
             case HELP -> "help " + playerName + " " + activity.helping();
+            case BUILD -> "build " + building();
         };
     }
 }
