@@ -31,7 +31,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
 - **Leave me alone.** `/kin help off` stops kin coming to help you unasked; asking one along still works.
   `/kin help on` turns it back on.
 
-## Step 3 (this version): putting up buildings
+## Step 3: putting up buildings
 
 - **A list of buildings.** Give a kin `"builds": ["cottage", "shed"]` in kin.json, with buildings from
   `config/mobwright/buildings` (Mobwright's `/mobwright building save` makes your own). It puts them up near its home
@@ -48,6 +48,20 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   "I need 1 Red Bed, 5 Glass Pane and 2 Torch to finish the cottage. Could someone put some in my chest?" It looks
   again every two minutes, and asks again at most every ten.
 
+## Step 4 (this version): achievements
+
+- **Their own list.** Each kin keeps count of what it does: logs, stone and food gathered, buildings finished, things
+  crafted, monsters defeated, times it helped a player, visits, and food given to hurt players. Doing enough earns an
+  achievement, and everyone online hears it: "Sam has made the achievement [Timber!]" (point at it for what it was).
+- **Going for the next one.** What gets a kin closer to its next achievement is worth a little more to it, and a
+  diligent kin that's well on the way gathers for one even when its chests are full. `/kin why` says so: "and it's on
+  its way to 'Timber!' (12 of 16 logs gathered)".
+- **`/kin achievements [npc]`**, for every player, shows what the nearest kin (or that one) has earned, and how far it
+  is with the rest.
+- **Your own.** They're in `config/kinwright/achievements.json`, written the first time with 13 to start with. Each has a
+  title, a description, a counter (wood, stone, food, built, crafted, monsters, helped, visits, gifts) and an amount.
+  `"announce": false` keeps them out of chat. A kin that has done enough already earns a new one at once.
+
 ## Making an NPC kin
 
 Make a Mobwright NPC as usual (config/mobwright/npcs), place it where its chests are, and name its id in
@@ -62,6 +76,7 @@ Then `/kin reload`. Settings for the director, helping and chunk loading are in 
 ## Commands (every player)
 
 - `/kin help on|off`: whether kin come and help you unasked
+- `/kin achievements [npc]`: what a kin has earned, and how far it is with the rest
 
 ## Commands (operators)
 
@@ -69,7 +84,7 @@ Then `/kin reload`. Settings for the director, helping and chunk loading are in 
 - `/kin why [npc]`: what it thought of last time, with the scores and reasons (the nearest kin if none is named)
 - `/kin think`: think now instead of waiting
 - `/kin chunks`: chunk loading settings and who loads what
-- `/kin reload`: read kin.json again
+- `/kin reload`: read kin.json and achievements.json again
 
 ## Building
 

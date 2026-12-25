@@ -1,6 +1,8 @@
 package com.example.kinwright.director;
 
 import com.example.kinwright.Rules;
+import com.example.kinwright.achieve.Achievements;
+import com.example.kinwright.achieve.Counter;
 import com.example.kinwright.kin.KinRecord;
 import com.example.kinwright.kin.KinSettings;
 
@@ -108,6 +110,21 @@ public final class Scoring {
     public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
                                        List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy,
                                        @Nullable BuildView build) {
+        return options(kin, traits, needs, noSite, players, now, rules, current, invitedBy, build, Map.of());
+    }
+
+    /** Gathering just for an achievement: at most this much, for a diligent kin that's nearly there. */
+    public static final double CHASE = 0.3;
+    /** What anything that gets it closer to an achievement is worth more, at most. */
+    public static final double CLOSE = 0.1;
+
+    /**
+     * @param goals the next achievement it could earn with each counter. Gathering is worth doing for one even with full
+     *              chests, if it has come far enough
+     */
+    public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
+                                       List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy,
+                                       @Nullable BuildView build, Map<Counter, Achievements.Next> goals) {
         List<Option> options = new ArrayList<>();
         options.add(Option.idle(IDLE, "nothing better to do"));
         if (build != null) {
@@ -131,6 +148,23 @@ public final class Scoring {
             Option help = help(traits, player, needs, rules, player.id().equals(invitedBy));
             if (help != null) options.add(help);
         }
+        for (Supply supply : Supply.values()) {
+            Achievements.Next goal = goals.get(Counter.of(supply));
+            // Only while it can look: needs are empty while it's asleep.
+            if (goal == null || needs.isEmpty() || needs.getOrDefault(supply, 0.0) > 0 || noSite.containsKey(supply)) continue;
+            options.add(new Option(Option.Kind.GATHER, supply, null, "", Option.Reason.NONE, 0.05 + CHASE * traits.diligent() * goal.progress(),
+                    "the chests are full enough, but it's going for " + describe(goal)));
+        }
+        for (int i = 0; i < options.size(); i++) {
+            Option option = options.get(i);
+            Achievements.Next closest = null;
+            for (Counter counter : counters(option)) {
+                Achievements.Next goal = goals.get(counter);
+                if (goal != null && (closest == null || goal.progress() > closest.progress())) closest = goal;
+            }
+            if (closest == null || option.score() <= 0 || option.why().contains(describe(closest))) continue;
+            options.set(i, option.withScore(option.score() + CLOSE * closest.progress(), option.why() + ", and it's on its way to " + describe(closest)));
+        }
         List<Option> result = new ArrayList<>();
         for (Option option : options) {
             boolean keep = option.key().equals(current) && option.score() > 0 && option.kind() != Option.Kind.IDLE;
@@ -138,6 +172,26 @@ public final class Scoring {
         }
         result.sort(Comparator.comparingDouble(Option::score).reversed());
         return result;
+    }
+
+    /** Like "'Timber!' (12 of 16 logs gathered)". */
+    static String describe(Achievements.Next goal) {
+        return "'" + goal.achievement().title() + "' (" + goal.have() + " of " + goal.achievement().amount() + " " + goal.achievement().counter().what + ")";
+    }
+
+    /** What doing this counts towards. */
+    static List<Counter> counters(Option option) {
+        return switch (option.kind()) {
+            case IDLE -> List.of();
+            case GATHER -> List.of(Counter.of(option.supply()));
+            case CHECK_ON -> List.of(Counter.VISITS);
+            case BUILD -> List.of(Counter.BUILT);
+            case HELP -> switch (option.activity()) {
+                case FOLLOWING -> List.of();
+                case FIGHTING -> List.of(Counter.MONSTERS, Counter.HELPED);
+                default -> List.of(Counter.of(option.activity().supply), Counter.HELPED);
+            };
+        };
     }
 
     @Nullable

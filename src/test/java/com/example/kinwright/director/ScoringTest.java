@@ -260,4 +260,39 @@ class ScoringTest {
         assertTrue(build.why().contains("20 wood"), build.why());
         assertEquals(Option.Kind.IDLE, withBuild(needs(0, 0, 0), waiting, KEEN, null).get(0).kind());
     }
+
+    private static Map<com.example.kinwright.achieve.Counter, com.example.kinwright.achieve.Achievements.Next> goal(
+            com.example.kinwright.achieve.Counter counter, long have, long amount) {
+        return Map.of(counter, new com.example.kinwright.achieve.Achievements.Next(
+                new com.example.kinwright.achieve.Achievement("timber", "Timber!", "", counter, amount), have));
+    }
+
+    private static List<Option> withGoals(Map<Supply, Double> needs, KinSettings.Traits traits,
+                                          Map<com.example.kinwright.achieve.Counter, com.example.kinwright.achieve.Achievements.Next> goals) {
+        return Scoring.options(kin(), traits, needs, Map.of(), List.of(), NOW, RULES, null, null, null, goals);
+    }
+
+    @Test
+    void goesForAnAchievementItIsCloseTo() {
+        KinSettings.Traits diligent = new KinSettings.Traits(1, 0.5);
+        Option best = withGoals(needs(0, 0, 0), diligent, goal(com.example.kinwright.achieve.Counter.WOOD, 12, 16)).get(0);
+        assertEquals(Option.Kind.GATHER, best.kind(), "full chests, but three quarters of the way to Timber!");
+        assertEquals(Supply.WOOD, best.supply());
+        assertTrue(best.why().contains("'Timber!' (12 of 16 logs gathered)"), best.why());
+        assertEquals(Option.Kind.IDLE, withGoals(needs(0, 0, 0), diligent, goal(com.example.kinwright.achieve.Counter.WOOD, 1, 16)).get(0).kind(),
+                "not when it has hardly started");
+        assertEquals(Option.Kind.IDLE, withGoals(needs(0, 0, 0), new KinSettings.Traits(0, 0.5), goal(com.example.kinwright.achieve.Counter.WOOD, 12, 16))
+                .get(0).kind(), "and a lazy kin can't be bothered");
+        assertTrue(withGoals(Map.of(), diligent, goal(com.example.kinwright.achieve.Counter.WOOD, 12, 16)).stream()
+                .noneMatch(option -> option.kind() == Option.Kind.GATHER), "nor while it's asleep and can't look");
+    }
+
+    @Test
+    void whatLeadsToAnAchievementIsWorthMore() {
+        Option plain = withGoals(needs(0.5, 0.5, 0), KEEN, Map.of()).get(0);
+        List<Option> close = withGoals(needs(0.5, 0.5, 0), KEEN, goal(com.example.kinwright.achieve.Counter.STONE, 30, 32));
+        assertEquals(Supply.STONE, close.get(0).supply(), "stone, which gets it there, comes first now");
+        assertEquals(plain.score() + Scoring.CLOSE * 30 / 32.0, close.get(0).score(), 1e-9);
+        assertTrue(close.get(0).why().endsWith("and it's on its way to 'Timber!' (30 of 32 stone gathered)"), close.get(0).why());
+    }
 }

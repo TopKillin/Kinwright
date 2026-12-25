@@ -27,13 +27,17 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
+import com.example.kinwright.achieve.Achievement;
+import com.example.kinwright.achieve.Achievements;
+
 import javax.annotation.Nullable;
+import java.util.List;
 import java.util.Comparator;
 import java.util.Locale;
 
 /**
- * /kin list, /kin why [npc], /kin think, /kin chunks and /kin reload, for server operators, and /kin help on|off, for
- * every player.
+ * /kin list, /kin why [npc], /kin think, /kin chunks and /kin reload, for server operators, and /kin help on|off and
+ * /kin achievements [npc], for every player.
  */
 @EventBusSubscriber(modid = KinwrightMod.MODID)
 public final class KinCommand {
@@ -47,6 +51,8 @@ public final class KinCommand {
                 .then(Commands.literal("help").executes(context -> help(context, null))
                         .then(Commands.literal("on").executes(context -> help(context, true)))
                         .then(Commands.literal("off").executes(context -> help(context, false))))
+                .then(Commands.literal("achievements").executes(context -> achievements(context, null))
+                        .then(Commands.argument("npc", EntityArgument.entity()).executes(context -> achievements(context, EntityArgument.getEntity(context, "npc")))))
                 .then(Commands.literal("list").requires(KinCommand::isOperator).executes(KinCommand::list))
                 .then(Commands.literal("why").requires(KinCommand::isOperator).executes(context -> why(context, null))
                         .then(Commands.argument("npc", EntityArgument.entity()).executes(context -> why(context, EntityArgument.getEntity(context, "npc")))))
@@ -120,6 +126,32 @@ public final class KinCommand {
         return brain.lastOptions().size();
     }
 
+    /** What a kin has earned, and how far it is with the rest. The nearest one, without a name. */
+    private static int achievements(CommandContext<CommandSourceStack> context, @Nullable Entity entity) {
+        MinecraftServer server = context.getSource().getServer();
+        KinRecord record = entity != null ? KinData.of(server).get(entity.getUUID()) : nearest(context.getSource());
+        if (record == null) {
+            context.getSource().sendFailure(Component.literal(entity != null ? "That isn't kin." : "There are no kin in this world."));
+            return 0;
+        }
+        NpcEntity npc = PlayerDirector.entityOf(server, record);
+        Component name = npc != null ? npc.getDisplayName() : Component.literal(record.npcId);
+        List<Achievement> all = Achievements.all();
+        long earned = all.stream().filter(each -> record.earned.containsKey(each.id())).count();
+        context.getSource().sendSuccess(() -> Component.empty().append(name)
+                .append(Component.literal(" has earned " + earned + " of " + all.size() + " achievements").withStyle(ChatFormatting.YELLOW)), false);
+        for (Achievement each : all) {
+            boolean has = record.earned.containsKey(each.id());
+            long count = Math.min(each.amount(), record.counts.getOrDefault(each.counter(), 0L));
+            MutableComponent line = Component.literal(has ? " \u2714 " : "   ").withStyle(ChatFormatting.GREEN)
+                    .append(Component.literal(each.title()).withStyle(has ? ChatFormatting.GREEN : ChatFormatting.GRAY))
+                    .append(Component.literal(" - " + each.description() + (has ? "" : " (" + count + "/" + each.amount() + ")"))
+                            .withStyle(has ? ChatFormatting.WHITE : ChatFormatting.DARK_GRAY));
+            context.getSource().sendSuccess(() -> line, false);
+        }
+        return (int) earned;
+    }
+
     @Nullable
     private static KinRecord nearest(CommandSourceStack source) {
         Vec3 at = source.getPosition();
@@ -153,6 +185,8 @@ public final class KinCommand {
 
     private static int reload(CommandContext<CommandSourceStack> context) {
         KinFile.load();
+        com.example.kinwright.achieve.Achievements.load();
+        for (String problem : com.example.kinwright.achieve.Achievements.problems()) context.getSource().sendFailure(Component.literal(problem));
         PlayerDirector.adoptAll(context.getSource().getServer());
         int problems = KinFile.problems().size();
         for (String problem : KinFile.problems()) context.getSource().sendFailure(Component.literal(problem));

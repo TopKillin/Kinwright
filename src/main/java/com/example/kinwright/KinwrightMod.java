@@ -16,6 +16,7 @@ import org.slf4j.Logger;
  *  - kin/       which NPCs are kin (config/kinwright/kin.json), and what is remembered about each one
  *  - director/  scoring what each one could do next, sharing the work out, and carrying it out
  *  - chunk/     keeping the chunks around a busy kin loaded
+ *  - achieve/   the achievements kin earn (config/kinwright/achievements.json), and keeping count
  *  - command/   /kin
  */
 @Mod(KinwrightMod.MODID)

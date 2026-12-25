@@ -174,12 +174,18 @@ public final class Builds {
         return new Needs(missing, inStore, toGather, cantMake, raw, rawInStore);
     }
 
-    /** Crafts what the building needs from what's at home: planks, stairs, doors and so on. */
-    public static void craftParts(ServerLevel level, BuildTask task, List<Container> stores) {
+    /**
+     * Crafts what the building needs from what's at home: planks, stairs, doors and so on.
+     *
+     * @return how many of the blocks the building takes it made, as many as the recipes give. Planks made on the way to stairs don't count
+     */
+    public static int craftParts(ServerLevel level, BuildTask task, List<Container> stores) {
+        int made = 0;
         for (Map.Entry<Item, Integer> each : task.missing().entrySet()) {
             int shortBy = each.getValue() - Supplies.count(stores, each.getKey());
-            if (shortBy > 0) Crafter.craft(level, stores, each.getKey(), shortBy, task.missing());
+            if (shortBy > 0) made += Crafter.craft(level, stores, each.getKey(), shortBy, task.missing());
         }
+        return made;
     }
 
     static String listOf(Map<Item, Integer> items) {

@@ -2,6 +2,9 @@ package com.example.kinwright.director;
 
 import com.example.kinwright.Rules;
 import com.example.kinwright.TestWorld;
+import com.example.kinwright.achieve.Achievement;
+import com.example.kinwright.achieve.Achievements;
+import com.example.kinwright.achieve.Counter;
 import com.example.kinwright.chunk.KinChunks;
 import com.example.kinwright.kin.KinData;
 import com.example.kinwright.kin.KinFile;
@@ -68,6 +71,7 @@ class KinGameTest {
             for (int x = -1; x <= 2; x++) for (int z = -1; z <= 6; z++) level.setChunkForced(x, z, true);
         });
         PlayerDirector.countFakePlayers = true;
+        Achievements.use(List.of(), false); // only the tests about them have any
     }
 
     @AfterEach
@@ -81,6 +85,7 @@ class KinGameTest {
         Rules.testing = null;
         PlayerDirector.countFakePlayers = false;
         KinFile.use(Map.of());
+        Achievements.use(List.of(), false);
     }
 
     private static void kin(int wood, double diligent, double caring) { kin("settler", wood, diligent, caring); }
@@ -155,6 +160,30 @@ class KinGameTest {
     }
 
     @Test
+    void earnsAnAchievement() {
+        BlockPos base = new BlockPos(-8, -60, 40);
+        BlockPos chest = base.offset(2, 0, 0);
+        kin(2, 1, 0);
+        Achievements.use(List.of(new Achievement("kin_test_timber", "Test Timber", "Gather 3 logs", Counter.WOOD, 3),
+                new Achievement("kin_test_home", "Test Home", "Finish a building", Counter.BUILT, 1)), true);
+        Rules.testing = FAST;
+        game.run(level -> {
+            level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
+            tree(level, base.offset(-6, 0, 0));
+        });
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(4000, () -> {
+                    KinRecord record = KinData.of(game.server()).get(npc.getUUID());
+                    return record != null && record.earned.containsKey("kin_test_timber");
+                }), "it gathers enough logs for it. It is: " + game.call(level -> npc.worker().status()));
+        KinRecord record = game.call(level -> KinData.of(level.getServer()).get(npc.getUUID()));
+        assertFalse(record.earned.containsKey("kin_test_home"));
+        // The next one, as the director sees it.
+        assertTrue(PlayerDirector.brainOf(npc).lastOptions().stream().anyMatch(option -> option.why().contains("'Test Home'"))
+                        || Achievements.next(record).containsKey(Counter.BUILT), "and it knows what's next");
+    }
+
+    @Test
     void putsUpABuildingForFree() {
         BlockPos base = new BlockPos(36, -60, 24);
         saveBuilding("kin_free_hut", Blocks.OAK_LOG, Blocks.OAK_LOG, Blocks.OAK_LOG, Blocks.OAK_LOG);
@@ -177,6 +206,7 @@ class KinGameTest {
             assertTrue(level.getBlockState(center.offset(1, 1, 1)).is(Blocks.OAK_LOG));
         });
         assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc).goal().kind() != Option.Kind.BUILD), "and then it's done with it");
+        assertEquals(1L, (long) game.call(level -> KinData.of(level.getServer()).get(npc.getUUID()).counts.get(Counter.BUILT)), "one building finished");
     }
 
     @Test
@@ -200,6 +230,9 @@ class KinGameTest {
             assertTrue(level.getBlockState(center.offset(-1, 1, -1)).is(Blocks.OAK_STAIRS), "stairs in the corners");
             // 9 planks and 2 stairs (6 planks, which make 4) is 15 planks: 4 logs.
             assertEquals(4, count((Container) level.getBlockEntity(chest), Items.OAK_LOG), "it used what it needed, no more");
+            // Everything a recipe gives counts: four stairs from one go, and planks for the floor.
+            long crafted = KinData.of(level.getServer()).get(npc.getUUID()).counts.getOrDefault(Counter.CRAFTED, 0L);
+            assertTrue(crafted >= 4, "it counted what it crafted: " + crafted);
         });
     }
 
@@ -270,6 +303,8 @@ class KinGameTest {
         assertTrue(game.waitFor(4000, () -> count((Container) game.server().overworld().getBlockEntity(chest), Items.OAK_LOG) >= 4),
                 "the logs end up in the chest at home. It is: " + game.call(level -> npc.worker().status()));
         game.run(level -> assertFalse(level.getBlockState(foot).is(Blocks.OAK_LOG), "the tree is gone"));
+        KinRecord record = game.call(level -> KinData.of(level.getServer()).get(npc.getUUID()));
+        assertTrue(record.counts.getOrDefault(Counter.WOOD, 0L) >= 4, "it counted the logs: " + record.counts);
         assertTrue(game.waitFor(400, () -> PlayerDirector.brainOf(npc).phase() == Phase.NONE), "and then it rests");
         assertEquals("idle", PlayerDirector.brainOf(npc).goal().key(), "the chest is full enough now");
     }

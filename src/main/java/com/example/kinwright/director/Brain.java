@@ -53,6 +53,12 @@ public final class Brain {
     @Nullable private BuildSites.Site buildSite;
     @Nullable private String buildSiteFor;
     private long buildSiteAt;
+    /** How much of each supply it carried at the last think, to count what it gathers. */
+    final Map<Supply, Integer> carried = new EnumMap<>(Supply.class);
+    /** The next achievement it could earn with each counter, from the last think. */
+    Map<com.example.kinwright.achieve.Counter, com.example.kinwright.achieve.Achievements.Next> goals = Map.of();
+    /** The help goal it last counted for its achievements. */
+    @Nullable String countedHelp;
     /** What it thought of last time, best first, for /kin why. */
     List<Option> lastOptions = List.of();
     private final Map<Supply, Sites.Site> sites = new EnumMap<>(Supply.class);

@@ -2,6 +2,8 @@ package com.example.kinwright.director;
 
 import com.example.kinwright.KinwrightMod;
 import com.example.kinwright.Rules;
+import com.example.kinwright.achieve.Achievements;
+import com.example.kinwright.achieve.Counter;
 import com.example.kinwright.chunk.KinChunks;
 import com.example.kinwright.kin.KinData;
 import com.example.kinwright.kin.KinFile;
@@ -32,7 +34,9 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+import net.minecraft.world.entity.monster.Enemy;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -92,7 +96,10 @@ public final class PlayerDirector {
     // ------------------------------------------------------------------ events
 
     @SubscribeEvent
-    static void aboutToStart(ServerAboutToStartEvent event) { KinFile.load(); }
+    static void aboutToStart(ServerAboutToStartEvent event) {
+        KinFile.load();
+        Achievements.load();
+    }
 
     @SubscribeEvent
     static void started(ServerStartedEvent event) { KinChunks.cleanUp(event.getServer()); }
@@ -213,7 +220,9 @@ public final class PlayerDirector {
             if (npc != null) {
                 record.pos = npc.blockPosition();
                 notice(npc, record, now);
+                countGathering(npc, record, brain);
                 progress(npc, record, brain, rules, now);
+                Achievements.award(server, record, npc.getDisplayName());
                 Map<Supply, Integer> have = Supplies.count(level, record.base, rules.chestRange(), npc.worker().bags());
                 Builds.Next next = Builds.next(record, settings);
                 brain.forBuild = Map.of();
@@ -228,12 +237,14 @@ public final class PlayerDirector {
                 }
                 Block buildLog = log;
                 boolean woodForItself = have.get(Supply.WOOD) < settings.wants(Supply.WOOD);
+                Map<Counter, Achievements.Next> goals = Achievements.next(record);
+                brain.goals = goals;
                 for (Supply supply : Supply.values()) {
                     // What it keeps for itself, or what its building still takes of the right kind, whichever is more.
                     double need = Math.max(Supplies.need(have.get(supply), settings.wants(supply)), forBuild.getOrDefault(supply, 0.0));
                     needs.put(supply, need);
                     record.needs.put(supply, need);
-                    if (need <= 0) continue;
+                    if (need <= 0 && !goals.containsKey(Counter.of(supply))) continue;
                     if (brain.emptyUntil.getOrDefault(supply, Long.MIN_VALUE) > now) {
                         noSite.put(supply, "it found nothing the last time it went");
                         continue;
@@ -264,7 +275,7 @@ public final class PlayerDirector {
             }
             KinSettings.Traits traits = settings.traits(record.id);
             String current = brain.goal.kind() == Option.Kind.IDLE ? null : brain.goal.key();
-            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now), build);
+            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now), build, brain.goals);
             if (npc != null) list = Scoring.tooHurtToFight(list, npc.getHealth() / npc.getMaxHealth());
             brain.lastOptions = list;
             options.put(record.id, list);
@@ -350,6 +361,7 @@ public final class PlayerDirector {
 
     private static void start(NpcEntity npc, KinRecord record, Brain brain, Option pick, Rules rules, long now) {
         brain.goal = pick;
+        brain.countedHelp = null;
         brain.idleThinks = 0;
         switch (pick.kind()) {
             case IDLE -> {
@@ -364,7 +376,7 @@ public final class PlayerDirector {
                 }
                 int want = KinFile.of(record.npcId).wants(pick.supply());
                 double need = record.needs.getOrDefault(pick.supply(), 1.0);
-                brain.amount = Math.max(4, Math.min(MOST_PER_TRIP, Math.max((int) Math.ceil(need * want), brain.forBuild.getOrDefault(pick.supply(), 0))));
+                brain.amount = Math.max(4, Math.min(MOST_PER_TRIP, Math.max((int) Math.ceil(need * want), Math.max(brain.forBuild.getOrDefault(pick.supply(), 0), chasing(brain, pick.supply())))));
                 brain.target = site.pos();
                 brain.setPhase(Phase.GO, now);
                 npc.setRoleOverride(homeWorker(rules));
@@ -385,6 +397,41 @@ public final class PlayerDirector {
                         : "I'm going to help " + pick.playerName() + " " + pick.activity().helping() + ".");
             }
         }
+    }
+
+    // ------------------------------------------------------------------ achievements
+
+    /** How many more of this it gathers for its next achievement, if it's going for one. */
+    private static int chasing(Brain brain, Supply supply) {
+        Achievements.Next goal = brain.goals.get(Counter.of(supply));
+        return goal == null || !brain.goal.why().contains(Scoring.describe(goal)) ? 0 : (int) Math.min(MOST_PER_TRIP, goal.left());
+    }
+
+    private static void countUp(NpcEntity npc, KinRecord record, Counter counter, long amount) {
+        Achievements.count(((ServerLevel) npc.level()).getServer(), record, npc.getDisplayName(), counter, amount);
+    }
+
+    /**
+     * What it picked up since the last think, while gathering or helping, counts as gathered. Blocks a builder fetches
+     * from a chest don't.
+     */
+    private static void countGathering(NpcEntity npc, KinRecord record, Brain brain) {
+        boolean gathering = brain.phase == Phase.WORK || brain.phase == Phase.HELP;
+        for (Supply supply : Supply.values()) {
+            int now = Supplies.count(npc.worker().bags(), supply);
+            int before = brain.carried.getOrDefault(supply, now);
+            if (gathering && now > before) countUp(npc, record, Counter.of(supply), now - before);
+            brain.carried.put(supply, now);
+        }
+    }
+
+    /** Monsters it defeated. */
+    @SubscribeEvent
+    static void died(LivingDeathEvent event) {
+        if (!(event.getSource().getEntity() instanceof NpcEntity npc) || !(event.getEntity() instanceof Enemy)) return;
+        if (!(npc.level() instanceof ServerLevel level)) return;
+        KinRecord record = KinData.of(level.getServer()).get(npc.getUUID());
+        if (record != null) countUp(npc, record, Counter.MONSTERS, 1);
     }
 
     // ------------------------------------------------------------------ building
@@ -456,7 +503,7 @@ public final class PlayerDirector {
             built = Builds.begin(level, record, next, built.center());
         }
         BuildTask task = Builds.task(level, built);
-        if (task != null) Builds.craftParts(level, task, stores(level, record, npc, rules));
+        if (task != null) countUp(npc, record, Counter.CRAFTED, Builds.craftParts(level, task, stores(level, record, npc, rules)));
         npc.setHome(record.base);
         npc.setRoleOverride(builder());
         brain.setPhase(Phase.BUILD, now);
@@ -478,11 +525,12 @@ public final class PlayerDirector {
             record.builds.put(key, built.done());
             KinData.of(level.getServer()).setDirty();
             Lines.say(npc, "The " + built.building() + " is finished!");
+            countUp(npc, record, Counter.BUILT, 1);
             finish(npc, brain, now, "I just finished the " + built.building() + ".");
             return;
         }
         List<Container> stores = stores(level, record, npc, rules);
-        Builds.craftParts(level, task, stores);
+        countUp(npc, record, Counter.CRAFTED, Builds.craftParts(level, task, stores));
         brain.idleThinks = npc.worker().isBusy() ? 0 : brain.idleThinks + 1;
         if (brain.idleThinks >= 3 && task.problem() != null) {
             Map<net.minecraft.world.item.Item, Integer> cantMake = Builds.needs(level, task.missing(), stores).cantMake();
@@ -619,7 +667,8 @@ public final class PlayerDirector {
             case VISIT -> {
                 ServerPlayer player = playerOf(npc, brain);
                 if (player == null) return;
-                greet(npc, brain, player, brain.goal.reason());
+                greet(npc, record, brain, player, brain.goal.reason());
+                countUp(npc, record, Counter.VISITS, 1);
                 record.lastSeen.put(player.getUUID(), now);
                 record.lastVisit.put(player.getUUID(), now);
                 brain.setPhase(Phase.CHAT, now);
@@ -635,6 +684,12 @@ public final class PlayerDirector {
     /** It's next to the player it came to help: it starts. */
     private static void joinIn(NpcEntity npc, Brain brain, ServerPlayer player, long now) {
         Activity activity = Objects.requireNonNullElse(brain.goal.activity(), Activity.FOLLOWING);
+        KinRecord record = record(player.getServer(), npc);
+        // Once for each time it comes over to help, not each time it catches up again.
+        if (activity != Activity.FOLLOWING && record != null && !brain.goal.key().equals(brain.countedHelp)) {
+            brain.countedHelp = brain.goal.key();
+            countUp(npc, record, Counter.HELPED, 1);
+        }
         String name = player.getGameProfile().getName();
         if (activity != brain.saidFor && now - brain.spokeAt > SPEAK_TICKS || now - brain.spokeAt > SPEAK_AGAIN_TICKS) {
             Lines.say(npc, Lines.helping(activity, name, npc.getRandom()));
@@ -702,7 +757,7 @@ public final class PlayerDirector {
         return true;
     }
 
-    private static void greet(NpcEntity npc, Brain brain, ServerPlayer player, Option.Reason reason) {
+    private static void greet(NpcEntity npc, KinRecord record, Brain brain, ServerPlayer player, Option.Reason reason) {
         ItemStack gift = ItemStack.EMPTY;
         if (reason == Option.Reason.HURT || reason == Option.Reason.DIED) {
             SimpleContainer bags = npc.worker().bags();
@@ -711,6 +766,7 @@ public final class PlayerDirector {
             }
         }
         Lines.say(npc, Lines.greeting(reason, !gift.isEmpty(), player.getGameProfile().getName(), npc.getRandom()));
+        if (!gift.isEmpty()) countUp(npc, record, Counter.GIFTS, gift.getCount());
         if (!gift.isEmpty() && !player.getInventory().add(gift)) player.drop(gift, false);
         say(npc, brain, "I just saw " + player.getGameProfile().getName() + ".");
     }

@@ -1,5 +1,6 @@
 package com.example.kinwright.kin;
 
+import com.example.kinwright.achieve.Counter;
 import com.example.kinwright.director.Supply;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -40,6 +41,10 @@ public final class KinRecord {
     public final LongSet chunks = new LongOpenHashSet();
     /** Its buildings, by {@link #buildKey}: where each one goes, and whether it's done. */
     public final Map<String, Built> builds = new LinkedHashMap<>();
+    /** How many of each thing it did, for its achievements. */
+    public final Map<Counter, Long> counts = new EnumMap<>(Counter.class);
+    /** The achievements it earned, by id, with when. */
+    public final Map<String, Long> earned = new LinkedHashMap<>();
     /** What it was doing, for /kin list while it isn't loaded. */
     public String doing = "Settling in.";
 
@@ -96,6 +101,12 @@ public final class KinRecord {
             buildTag.put(key, each);
         });
         tag.put("Builds", buildTag);
+        CompoundTag countTag = new CompoundTag();
+        counts.forEach((counter, count) -> countTag.putLong(counter.id(), count));
+        tag.put("Counts", countTag);
+        CompoundTag earnedTag = new CompoundTag();
+        earned.forEach(earnedTag::putLong);
+        tag.put("Earned", earnedTag);
         return tag;
     }
 
@@ -118,6 +129,13 @@ public final class KinRecord {
             record.builds.put(key, new Built(each.getString("Building"), BlockPos.of(each.getLong("Center")), each.getInt("Turn"),
                     each.getInt("Task"), each.getBoolean("Finished")));
         }
+        CompoundTag countTag = tag.getCompound("Counts");
+        for (String key : countTag.getAllKeys()) {
+            Counter counter = Counter.byId(key);
+            if (counter != null) record.counts.put(counter, countTag.getLong(key));
+        }
+        CompoundTag earnedTag = tag.getCompound("Earned");
+        for (String key : earnedTag.getAllKeys()) record.earned.put(key, earnedTag.getLong(key));
         return record;
     }
 
