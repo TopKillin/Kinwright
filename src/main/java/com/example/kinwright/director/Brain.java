@@ -33,6 +33,14 @@ public final class Brain {
     String saying = "";
     /** A trip that found nothing: it doesn't go for this supply again before then. */
     final Map<Supply, Long> emptyUntil = new EnumMap<>(Supply.class);
+    /** The player who asked it for a hand, until {@link #invitedUntil}. */
+    @Nullable UUID invitedBy;
+    long invitedUntil;
+    /** When a player last asked it along or let it go. */
+    long askedAt = Long.MIN_VALUE / 2;
+    /** When it last said out loud that it's helping, and with what. */
+    long spokeAt = Long.MIN_VALUE / 2;
+    @Nullable Activity saidFor;
     /** What it thought of last time, best first, for /kin why. */
     List<Option> lastOptions = List.of();
     private final Map<Supply, Sites.Site> sites = new EnumMap<>(Supply.class);
@@ -50,6 +58,10 @@ public final class Brain {
 
     @Nullable
     public UUID player() { return player; }
+
+    /** The player who asked it along, if that's still on. */
+    @Nullable
+    public UUID invitedBy(long now) { return invitedBy != null && now < invitedUntil ? invitedBy : null; }
 
     void setPhase(Phase phase, long now) {
         this.phase = phase;

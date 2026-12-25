@@ -133,4 +133,105 @@ class ScoringTest {
         Map<UUID, Option> chosen = Scoring.share(options, Map.of(ann, "Ann", bob, "Bob"));
         assertEquals(java.util.Set.of("gather:wood", "gather:stone"), java.util.Set.of(chosen.get(ann).key(), chosen.get(bob).key()));
     }
+
+    // ------------------------------------------------------------------ helping players
+
+    private static Scoring.PlayerView busy(Activity doing, double distance, boolean wantsHelp) {
+        return new Scoring.PlayerView(ALEX, "Alex", true, 1, -1, true, doing, distance, wantsHelp);
+    }
+
+    private static List<Option> options(Map<Supply, Double> needs, Scoring.PlayerView player, Rules rules, UUID invitedBy) {
+        return Scoring.options(kin(), KEEN, needs, Map.of(), List.of(player), NOW, rules, null, invitedBy);
+    }
+
+    @Test
+    void helpsAPlayerWhoIsChoppingNearby() {
+        Option best = options(needs(0, 0, 0), busy(Activity.CHOPPING, 10, true), RULES, null).get(0);
+        assertEquals("help:" + ALEX + ":chopping", best.key());
+        assertEquals(Supply.WOOD, best.supply(), "it cuts wood to help");
+        assertEquals("help Alex chop trees", best.label());
+    }
+
+    @Test
+    void helpsMoreWithWhatItNeedsAnyway() {
+        double spare = options(needs(0, 0, 0), busy(Activity.CHOPPING, 10, true), RULES, null).get(0).score();
+        Option needed = options(needs(1, 0, 0), busy(Activity.CHOPPING, 10, true), RULES, null).get(0);
+        assertEquals("help:" + ALEX + ":chopping", needed.key(), "chopping beside Alex beats chopping alone");
+        assertTrue(needed.score() > spare, needed.why());
+    }
+
+    @Test
+    void leavesPlayersAloneWhoSaidNo() {
+        assertTrue(options(needs(0, 0, 0), busy(Activity.CHOPPING, 10, false), RULES, null).stream().noneMatch(option -> option.kind() == Option.Kind.HELP));
+        assertTrue(options(needs(0, 0, 0), busy(Activity.CHOPPING, 10, true), RULES.withHelp(false, 48, 600, 6000), null).stream()
+                .noneMatch(option -> option.kind() == Option.Kind.HELP), "nor anyone, with helping off");
+    }
+
+    @Test
+    void doesNotNoticePlayersFarAway() {
+        assertTrue(options(needs(0, 0, 0), busy(Activity.MINING, RULES.helpRange() + 1, true), RULES, null).stream()
+                .noneMatch(option -> option.kind() == Option.Kind.HELP));
+    }
+
+    @Test
+    void aFightComesBeforeWork() {
+        Option best = options(needs(1, 1, 1), busy(Activity.FIGHTING, 20, true), RULES, null).get(0);
+        assertEquals("help:" + ALEX + ":fighting", best.key());
+        assertNull(best.supply());
+    }
+
+    @Test
+    void caringKinAreKeenerToHelp() {
+        Scoring.PlayerView alex = busy(Activity.FARMING, 10, true);
+        double cold = Scoring.options(kin(), new KinSettings.Traits(0.5, 0), needs(0, 0, 0), Map.of(), List.of(alex), NOW, RULES, null, null).get(0).score();
+        double warm = Scoring.options(kin(), new KinSettings.Traits(0.5, 1), needs(0, 0, 0), Map.of(), List.of(alex), NOW, RULES, null, null).get(0).score();
+        assertTrue(warm > cold);
+    }
+
+    @Test
+    void comesAlongWhenAsked() {
+        // Asked along, it goes even when Alex turned unasked help off, and from far away.
+        Option idle = options(needs(1, 0, 0), busy(null, 300, false), RULES, ALEX).get(0);
+        assertEquals("help:" + ALEX + ":following", idle.key());
+        Option chopping = options(needs(1, 0, 0), busy(Activity.CHOPPING, 300, false), RULES, ALEX).get(0);
+        assertEquals("help:" + ALEX + ":chopping", chopping.key(), "and helps with what Alex starts doing");
+        assertTrue(chopping.score() > idle.score());
+        Scoring.PlayerView died = new Scoring.PlayerView(ALEX, "Alex", true, 1, NOW - 200, true, null, 10, true);
+        assertEquals("check_on:" + ALEX, options(needs(0, 0, 0), died, RULES, ALEX).get(0).key(), "but Alex dying comes first");
+    }
+
+    @Test
+    void twoHelpersAreEnough() {
+        UUID sam = UUID.randomUUID();
+        UUID pip = UUID.randomUUID();
+        UUID kit = UUID.randomUUID();
+        Map<UUID, List<Option>> options = new LinkedHashMap<>();
+        for (UUID each : List.of(sam, pip, kit)) {
+            options.put(each, Scoring.options(kin(), KEEN, needs(0, 0, 0), Map.of(), List.of(busy(Activity.MINING, 10, true)), NOW, RULES, null, null));
+        }
+        Map<UUID, Option> chosen = Scoring.share(options, Map.of(sam, "Sam", pip, "Pip", kit, "Kit"));
+        long helping = chosen.values().stream().filter(option -> option.kind() == Option.Kind.HELP).count();
+        assertEquals(2, helping, "the third would only be in the way: " + chosen.values());
+    }
+
+    @Test
+    void aBadlyHurtKinStaysOutOfFights() {
+        List<Option> options = options(needs(0.5, 0, 0), busy(Activity.FIGHTING, 10, true), RULES, null);
+        assertEquals("help:" + ALEX + ":fighting", options.get(0).key());
+        List<Option> hurt = Scoring.tooHurtToFight(options, 0.2);
+        assertEquals("gather:wood", hurt.get(0).key());
+        assertSame(options, Scoring.tooHurtToFight(options, 0.9));
+    }
+
+    @Test
+    void everyoneJoinsAFight() {
+        Map<UUID, List<Option>> options = new LinkedHashMap<>();
+        Map<UUID, String> names = new LinkedHashMap<>();
+        for (int i = 0; i < 3; i++) {
+            UUID each = UUID.randomUUID();
+            options.put(each, Scoring.options(kin(), KEEN, needs(0, 0, 0), Map.of(), List.of(busy(Activity.FIGHTING, 10, true)), NOW, RULES, null, null));
+            names.put(each, "Kin " + i);
+        }
+        assertTrue(Scoring.share(options, names).values().stream().allMatch(option -> option.key().equals("help:" + ALEX + ":fighting")));
+    }
 }

@@ -12,9 +12,13 @@ import com.example.mobwright.npc.NpcEntity;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
@@ -46,7 +50,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @ExtendWith(EphemeralTestServerProvider.class)
 class KinGameTest {
     /** Thinks twice a second, so the tests don't wait long. */
-    private static final Rules FAST = new Rules(true, 10, 12, 64, 6000, 20 * 60 * 20, 0.5, 6000, 96, true, 1, 5, true);
+    private static final Rules FAST = new Rules(true, 10, 12, 64, 6000, 20 * 60 * 20, 0.5, 6000, 96, true, 1, 5, true,
+            true, 48, 600, 6000);
 
     @TempDir
     Path folder;
@@ -155,7 +160,8 @@ class KinGameTest {
         assertTrue(game.waitFor(1200, () -> alex.getInventory().countItem(Items.BREAD) > 0),
                 "it walks over and hands over some bread. It is: " + game.call(level -> npc.worker().status()));
         double apart = game.call(level -> (double) npc.distanceTo(alex));
-        assertTrue(apart < 6, "it came over to them, but is " + apart + " blocks away");
+        assertTrue(apart < 6, "it came over to them, but is " + apart + " blocks away, at " + npc.position() + ", and they at " + alex.position()
+                + ". It is " + PlayerDirector.brainOf(npc).goal().label() + ", " + PlayerDirector.brainOf(npc).phase());
         KinRecord record = game.call(level -> KinData.of(level.getServer()).get(npc.getUUID()));
         assertTrue(record.lastVisit.containsKey(alex.getUUID()));
         assertTrue(game.waitFor(1200, () -> PlayerDirector.brainOf(npc).phase() == Phase.NONE), "then it goes home");
@@ -167,7 +173,7 @@ class KinGameTest {
     void busyKinKeepTheirChunksLoaded() {
         // No thinking here: the test chooses who may load chunks.
         Rules rules = FAST.withChunks(true, 1, 1, true);
-        Rules.testing = new Rules(false, 10, 12, 64, 6000, 24000, 0.5, 6000, 96, true, 1, 1, true);
+        Rules.testing = new Rules(false, 10, 12, 64, 6000, 24000, 0.5, 6000, 96, true, 1, 1, true, true, 48, 600, 6000);
         UUID first = UUID.randomUUID();
         UUID second = UUID.randomUUID();
         BlockPos far = new BlockPos(1000, -60, 1000);
@@ -202,5 +208,111 @@ class KinGameTest {
             KinData.of(level.getServer()).remove(first);
             KinData.of(level.getServer()).remove(second);
         });
+    }
+
+    // ------------------------------------------------------------------ helping players
+
+    private FakePlayer player(String name, BlockPos at) {
+        return game.call(level -> {
+            FakePlayer player = FakePlayerFactory.get(level, new GameProfile(UUID.randomUUID(), name));
+            player.moveTo(at.getX() + 0.5, at.getY(), at.getZ() + 0.5);
+            level.addNewPlayer(player);
+            return player;
+        });
+    }
+
+    private void chops(FakePlayer player, BlockPos log) {
+        game.run(level -> {
+            for (int i = 0; i < PlayerActivity.IN_A_ROW; i++) PlayerActivity.note(player.getUUID(), Activity.CHOPPING, log, level.getGameTime(), 600);
+        });
+    }
+
+    @Test
+    void helpsAPlayerWhoIsChopping() {
+        BlockPos base = new BlockPos(8, -60, 40);
+        kin(0, 0.5, 1); // needs no wood of its own
+        Rules.testing = FAST;
+        game.run(level -> level.setBlock(base.offset(2, 0, 0), Blocks.CHEST.defaultBlockState(), 2)); // somewhere to put it away
+        NpcEntity npc = place(base);
+        BlockPos spot = base.offset(16, 0, 0);
+        FakePlayer alex = player("Alex", spot);
+        BlockPos tree = spot.offset(4, 0, 3);
+        game.run(level -> tree(level, tree));
+        chops(alex, spot.offset(-3, 0, 0));
+        assertTrue(game.waitFor(600, () -> PlayerDirector.brainOf(npc).phase() == Phase.HELP),
+                "it comes over to help. It is: " + game.call(level -> PlayerDirector.brainOf(npc).goal().label() + ", " + PlayerDirector.brainOf(npc).phase()));
+        assertEquals("help:" + alex.getUUID() + ":chopping", PlayerDirector.brainOf(npc).goal().key());
+        assertTrue(game.call(level -> (double) npc.distanceTo(alex)) < 8, "beside them");
+        // A lumberjack plants a sapling where the trunk stood.
+        assertTrue(game.waitFor(1200, () -> !game.server().overworld().getBlockState(tree).is(BlockTags.LOGS)),
+                "and fells the tree next to them. It is: " + game.call(level -> npc.worker().status()));
+
+        // Alex stops: after a while it goes home.
+        PlayerActivity.forget(alex.getUUID());
+        assertTrue(game.waitFor(600, () -> PlayerDirector.brainOf(npc).goal().kind() != Option.Kind.HELP), "it stops helping");
+        assertTrue(game.waitFor(1200, () -> PlayerDirector.brainOf(npc).phase() == Phase.NONE), "and goes home");
+        assertTrue(game.call(level -> npc.blockPosition().distManhattan(base)) <= 4);
+    }
+
+    @Test
+    void leavesAPlayerAloneWhoSaidNo() {
+        BlockPos base = new BlockPos(8, -60, 56);
+        kin(0, 0.5, 1);
+        Rules.testing = FAST;
+        NpcEntity npc = place(base);
+        FakePlayer alex = player("Alex", base.offset(10, 0, 0));
+        game.run(level -> KinData.of(level.getServer()).setWantsHelp(alex.getUUID(), false));
+        chops(alex, base.offset(10, 0, 2));
+        game.ticks(60);
+        assertNotEquals(Option.Kind.HELP, PlayerDirector.brainOf(npc).goal().kind());
+        game.run(level -> KinData.of(level.getServer()).setWantsHelp(alex.getUUID(), true));
+        assertTrue(game.waitFor(100, () -> PlayerDirector.brainOf(npc).goal().kind() == Option.Kind.HELP), "until they say yes again");
+    }
+
+    @Test
+    void comesAlongWhenAsked() {
+        BlockPos base = new BlockPos(8, -60, 88);
+        kin(0, 0, 0); // even one that doesn't care much comes when asked
+        Rules.testing = FAST;
+        NpcEntity npc = place(base);
+        FakePlayer alex = player("Alex", base.offset(5, 0, 0));
+        assertTrue((boolean) game.call(level -> PlayerDirector.askAlong(npc, alex)));
+        game.ticks(4);
+        assertTrue((boolean) game.call(level -> PlayerDirector.askAlong(npc, alex)), "holding the button clicks again");
+        assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc).phase() == Phase.FOLLOW),
+                "it comes along. It is: " + PlayerDirector.brainOf(npc).goal().label() + ", " + PlayerDirector.brainOf(npc).phase());
+        game.run(level -> alex.teleportTo(base.getX() + 25.5, base.getY(), base.getZ() + 10.5));
+        assertTrue(game.waitFor(600, () -> npc.distanceTo(alex) < 6), "and follows them");
+
+        // Asking again lets it go.
+        assertTrue((boolean) game.call(level -> PlayerDirector.askAlong(npc, alex)));
+        assertNotEquals(Option.Kind.HELP, PlayerDirector.brainOf(npc).goal().kind());
+        assertTrue(game.waitFor(1200, () -> PlayerDirector.brainOf(npc).phase() == Phase.NONE), "and it goes home");
+    }
+
+    @Test
+    void stepsIntoAFight() {
+        BlockPos base = new BlockPos(-8, -60, 100);
+        kin(0, 0.5, 1);
+        Rules.testing = FAST;
+        NpcEntity npc = place(base);
+        FakePlayer alex = player("Alex", base.offset(10, 0, 0));
+        Zombie zombie = game.call(level -> {
+            Zombie mob = EntityType.ZOMBIE.create(level);
+            mob.moveTo(base.getX() + 13.5, base.getY(), base.getZ() + 0.5);
+            mob.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.LEATHER_HELMET)); // no burning in the sun
+            level.addFreshEntity(mob);
+            PlayerActivity.note(alex.getUUID(), Activity.FIGHTING, mob.blockPosition(), level.getGameTime(), 600);
+            return mob;
+        });
+        assertTrue(game.waitFor(400, () -> PlayerDirector.brainOf(npc).phase() == Phase.HELP),
+                "it comes to help. It is: " + PlayerDirector.brainOf(npc).goal().label() + ", " + PlayerDirector.brainOf(npc).phase());
+        assertTrue(game.waitFor(400, () -> npc.getTarget() == zombie || !zombie.isAlive()), "and goes for the zombie");
+
+        // Badly hurt, it gets out of there.
+        game.run(level -> npc.setHealth(npc.getMaxHealth() * 0.2f));
+        assertTrue(game.waitFor(100, () -> PlayerDirector.brainOf(npc).phase() == Phase.RETURN), "and backs off when it's badly hurt");
+        game.ticks(40);
+        assertNotEquals("help:" + alex.getUUID() + ":fighting", PlayerDirector.brainOf(npc).goal().key(), "and doesn't go back in");
     }
 }

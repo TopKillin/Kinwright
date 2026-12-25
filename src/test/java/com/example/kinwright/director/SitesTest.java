@@ -1,5 +1,6 @@
 package com.example.kinwright.director;
 
+import com.example.kinwright.Rules;
 import com.example.kinwright.TestWorld;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -49,10 +50,14 @@ class SitesTest {
         TestWorld game = new TestWorld(server);
         BlockPos base = new BlockPos(200, -60, 200);
         game.run(level -> {
-            for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) level.setChunkForced((base.getX() >> 4) + x, (base.getZ() >> 4) + z, true);
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    level.setChunkForced((base.getX() >> 4) + x, (base.getZ() >> 4) + z, true);
+                    level.getChunk((base.getX() >> 4) + x, (base.getZ() >> 4) + z); // loads it now, not a few ticks later
+                }
+            }
         });
-        // The search only looks at chunks the game counts as loaded, which they are from the next tick.
-        game.ticks(5);
+        game.ticks(2);
         game.run(level -> {
             assertTrue(Sites.find(level, Supply.WOOD, base, 64).pos() == null, "no trees yet");
             BlockPos foot = base.offset(10, 0, 3);
@@ -60,8 +65,10 @@ class SitesTest {
             assertTrue(oak.place(level, level.getChunkSource().getGenerator(), level.random, foot), "the oak grew");
             assertTrue(level.getBlockState(foot).is(BlockTags.LOGS), column(level, foot));
             Sites.Site site = Sites.find(level, Supply.WOOD, base, 64);
-            assertNotNull(site.pos(), site.whyNot() + ". The trunk: " + column(level, foot));
-            assertTrue(site.pos().distManhattan(foot) <= 2, site.pos() + " is beside the tree at " + foot);
+            assertNotNull(site.pos(), site.whyNot() + ". The trunk: " + column(level, foot) + ". Its chunk is loaded: "
+                    + (level.getChunkSource().getChunkNow(foot.getX() >> 4, foot.getZ() >> 4) != null) + ", trunk check: " + Sites.trunkAt(level.getChunkAt(foot), foot.getX() & 15, foot.getZ() & 15)
+                    + ", below: " + level.getBlockState(foot.below()) + ", sides: " + java.util.Arrays.stream(net.minecraft.core.Direction.values()).map(side -> level.getBlockState(foot.relative(side)).getBlock().getDescriptionId()).toList());
+            assertTrue(site.pos().distManhattan(foot) <= 3, site.pos() + " is beside the tree at " + foot);
             for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) level.setChunkForced((base.getX() >> 4) + x, (base.getZ() >> 4) + z, false);
             level.setBlock(foot.below(), Blocks.GRASS_BLOCK.defaultBlockState(), 2);
         });

@@ -91,18 +91,20 @@ public final class Sites {
      * {@link #NO_ROOM} if it's a trunk with nowhere free beside it.
      */
     @Nullable
-    private static BlockPos trunkAt(LevelChunk chunk, int x, int z) {
+    static BlockPos trunkAt(LevelChunk chunk, int x, int z) {
         BlockState top = chunk.getBlockState(chunk.getPos().getBlockAt(x, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z), z));
         if (!(top.getBlock() instanceof LeavesBlock) || top.getValue(LeavesBlock.PERSISTENT)) return null;
         BlockPos log = chunk.getPos().getBlockAt(x, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
         if (!chunk.getBlockState(log).is(BlockTags.LOGS)) return null;
         while (chunk.getBlockState(log.below()).is(BlockTags.LOGS) && log.getY() > chunk.getMinBuildHeight()) log = log.below();
         if (!chunk.getBlockState(log.below()).is(BlockTags.DIRT)) return null;
-        for (Direction side : Direction.Plane.HORIZONTAL) {
-            BlockPos stand = log.relative(side);
-            // Beside the trunk, in this chunk, with room for its head.
-            if ((stand.getX() >> 4) != chunk.getPos().x || (stand.getZ() >> 4) != chunk.getPos().z) continue;
-            if (chunk.getBlockState(stand).isAir() && chunk.getBlockState(stand.above()).isAir()) return stand;
+        // Near the trunk, in this chunk, with room for its head. Short trees have leaves at head height right beside it.
+        for (int away = 1; away <= 3; away++) {
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                BlockPos stand = log.relative(side, away);
+                if ((stand.getX() >> 4) != chunk.getPos().x || (stand.getZ() >> 4) != chunk.getPos().z) continue;
+                if (chunk.getBlockState(stand).isAir() && chunk.getBlockState(stand.above()).isAir()) return stand;
+            }
         }
         return NO_ROOM;
     }

@@ -23,6 +23,11 @@ public final class KinwrightConfig {
     public static final ModConfigSpec.IntValue MAX_LOADERS;
     public static final ModConfigSpec.BooleanValue WITHOUT_PLAYERS;
 
+    public static final ModConfigSpec.BooleanValue HELPING;
+    public static final ModConfigSpec.IntValue HELP_RANGE;
+    public static final ModConfigSpec.IntValue HELP_STALE_SECONDS;
+    public static final ModConfigSpec.DoubleValue INVITE_MINUTES;
+
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
 
@@ -46,6 +51,16 @@ public final class KinwrightConfig {
                 .defineInRange("died_minutes", 5.0, 0.5, 120);
         FAR_BLOCKS = builder.comment("A kin further than this from the player it visits appears closer, out of the way, instead of walking all of it.")
                 .defineInRange("far_blocks", 96, 32, 1024);
+        builder.pop();
+
+        builder.push("help");
+        HELPING = builder.comment("Whether kin come over and help players who are chopping, mining, farming or fighting nearby.",
+                "Each player can turn it off for themselves with /kin help off.").define("enabled", true);
+        HELP_RANGE = builder.comment("How far from a busy player kin notice and come to help, in blocks.").defineInRange("range", 48, 8, 128);
+        HELP_STALE_SECONDS = builder.comment("A player stops counting as busy this long after the last block they broke, in seconds.")
+                .defineInRange("stale_seconds", 30, 5, 600);
+        INVITE_MINUTES = builder.comment("How long a kin comes along after a player sneaks and right-clicks it, in minutes.")
+                .defineInRange("invite_minutes", 5.0, 0.5, 120);
         builder.pop();
 
         builder.push("chunks");

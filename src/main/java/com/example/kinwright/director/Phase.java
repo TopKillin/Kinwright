@@ -15,7 +15,13 @@ public enum Phase {
     /** Walking to a player. */
     VISIT(true),
     /** Talking to that player. */
-    CHAT(true);
+    CHAT(true),
+    /** Walking over to a player to help them. */
+    JOIN(true),
+    /** Working beside a player with a Mobwright job, or guarding them in a fight. */
+    HELP(false),
+    /** Coming along with a player who asked it to, while they aren't busy with anything it can help with. */
+    FOLLOW(true);
 
     /** Whether {@link DirectorGoal} is in charge of it, instead of Mobwright's own goals. */
     public final boolean directed;

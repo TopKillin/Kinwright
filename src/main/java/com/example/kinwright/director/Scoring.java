@@ -37,9 +37,41 @@ public final class Scoring {
      *
      * @param health  from 0 to 1
      * @param diedAt  when they last died, in game ticks, or -1
-     * @param visible false for spectators: nobody goes to see them
+     * @param visible   false for spectators: nobody goes to see them
+     * @param doing     what they're busy with, or null
+     * @param distance  how far they are from the kin, in blocks
+     * @param wantsHelp false if they turned helping off for themselves
      */
-    public record PlayerView(UUID id, String name, boolean sameDimension, double health, long diedAt, boolean visible) {}
+    public record PlayerView(UUID id, String name, boolean sameDimension, double health, long diedAt, boolean visible,
+                             @Nullable Activity doing, double distance, boolean wantsHelp) {
+        /** Not busy, and close by. */
+        public PlayerView(UUID id, String name, boolean sameDimension, double health, long diedAt, boolean visible) {
+            this(id, name, sameDimension, health, diedAt, visible, null, 8, true);
+        }
+    }
+
+    /** What helping a player is worth: fights come before work, and nothing comes before being asked. */
+    public static final double ASKED = 0.9;
+    public static final double ASKED_ALONG = 0.85;
+    public static final double FIGHT = 0.75;
+    public static final double WORK_BESIDE = 0.45;
+    /** A kin with less of its health than this stays out of fights, and leaves one it's in. */
+    public static final double TOO_HURT = 0.35;
+
+    /** Takes fights off the list of a kin that's badly hurt itself. */
+    public static List<Option> tooHurtToFight(List<Option> options, double health) {
+        if (health >= TOO_HURT) return options;
+        List<Option> result = new ArrayList<>();
+        for (Option option : options) {
+            boolean fight = option.kind() == Option.Kind.HELP && option.activity() == Activity.FIGHTING;
+            result.add(fight ? option.withScore(0, option.why() + ", but it's too hurt to fight (" + Math.round(health * 100) + "% health)") : option);
+        }
+        result.sort(Comparator.comparingDouble(Option::score).reversed());
+        return result;
+    }
+
+    /** Gathering beside a player is worth this much more than the same gathering alone, times how much it needs it. */
+    public static final double NEEDS_IT_TOO = 0.1;
 
     /**
      * Everything one kin could do, best first.
@@ -50,6 +82,12 @@ public final class Scoring {
      */
     public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
                                        List<PlayerView> players, long now, Rules rules, @Nullable String current) {
+        return options(kin, traits, needs, noSite, players, now, rules, current, null);
+    }
+
+    /** @param invitedBy the player who asked it for a hand, or null */
+    public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
+                                       List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy) {
         List<Option> options = new ArrayList<>();
         options.add(Option.idle(IDLE, "nothing better to do"));
         for (Map.Entry<Supply, Double> need : needs.entrySet()) {
@@ -66,6 +104,8 @@ public final class Scoring {
         for (PlayerView player : players) {
             Option visit = visit(kin, traits, player, now, rules);
             if (visit != null) options.add(visit);
+            Option help = help(traits, player, needs, rules, player.id().equals(invitedBy));
+            if (help != null) options.add(help);
         }
         List<Option> result = new ArrayList<>();
         for (Option option : options) {
@@ -103,6 +143,28 @@ public final class Scoring {
         return new Option(Option.Kind.CHECK_ON, null, player.id(), player.name(), reason, base * (0.6 + 0.4 * traits.caring()), why);
     }
 
+    @Nullable
+    private static Option help(KinSettings.Traits traits, PlayerView player, Map<Supply, Double> needs, Rules rules, boolean asked) {
+        if (!player.visible() || !player.sameDimension()) return null;
+        Activity doing = player.doing();
+        if (asked) {
+            if (doing == null) return Option.help(player.id(), player.name(), Activity.FOLLOWING, ASKED_ALONG, player.name() + " asked it to come along");
+            return Option.help(player.id(), player.name(), doing, ASKED, player.name() + " asked for a hand, and is " + doing.id());
+        }
+        if (!rules.helping() || !player.wantsHelp() || doing == null || doing == Activity.FOLLOWING || player.distance() > rules.helpRange()) return null;
+        double caring = 0.5 + 0.5 * traits.caring();
+        String why = player.name() + " is " + doing.id() + " " + Math.round(player.distance()) + " blocks away";
+        if (doing == Activity.FIGHTING) return Option.help(player.id(), player.name(), doing, FIGHT * caring, why);
+        double need = needs.getOrDefault(doing.supply, 0.0);
+        if (need > 0) {
+            // Whatever it would get alone, it gets beside them too, and in company.
+            double alone = need * (0.25 + 0.45 * traits.diligent());
+            return Option.help(player.id(), player.name(), doing, Math.max(WORK_BESIDE * caring, alone) + NEEDS_IT_TOO * need,
+                    why + ", and it needs " + doing.supply.id() + " anyway");
+        }
+        return Option.help(player.id(), player.name(), doing, WORK_BESIDE * caring, why);
+    }
+
     /**
      * Gives each kin one thing to do. The kin that wants something most chooses first; after it, a supply is worth less
      * to the others and its player is taken, so the next one may choose something else.
@@ -114,13 +176,14 @@ public final class Scoring {
         Map<UUID, Option> chosen = new LinkedHashMap<>();
         Map<Supply, List<String>> gathering = new HashMap<>();
         Set<UUID> visited = new HashSet<>();
+        Map<UUID, List<String>> helping = new HashMap<>();
         while (chosen.size() < options.size()) {
             UUID bestKin = null;
             Option best = null;
             for (Map.Entry<UUID, List<Option>> kin : options.entrySet()) {
                 if (chosen.containsKey(kin.getKey())) continue;
                 for (Option option : kin.getValue()) {
-                    Option adjusted = adjust(option, gathering, visited);
+                    Option adjusted = adjust(option, gathering, visited, helping);
                     if (adjusted == null) continue;
                     if (best == null || adjusted.score() > best.score()) {
                         best = adjusted;
@@ -132,6 +195,9 @@ public final class Scoring {
             chosen.put(bestKin, best);
             if (best.kind() == Option.Kind.GATHER) gathering.computeIfAbsent(best.supply(), supply -> new ArrayList<>()).add(names.getOrDefault(bestKin, "another kin"));
             if (best.kind() == Option.Kind.CHECK_ON) visited.add(best.player());
+            if (best.kind() == Option.Kind.HELP && best.activity() != Activity.FIGHTING) {
+                helping.computeIfAbsent(best.player(), player -> new ArrayList<>()).add(names.getOrDefault(bestKin, "another kin"));
+            }
         }
         for (UUID kin : options.keySet()) chosen.putIfAbsent(kin, Option.idle(IDLE, "nothing better to do"));
         return chosen;
@@ -139,8 +205,14 @@ public final class Scoring {
 
     /** Null if it can't be done because someone else does it. */
     @Nullable
-    private static Option adjust(Option option, Map<Supply, List<String>> gathering, Set<UUID> visited) {
+    private static Option adjust(Option option, Map<Supply, List<String>> gathering, Set<UUID> visited, Map<UUID, List<String>> helping) {
         if (option.kind() == Option.Kind.CHECK_ON && visited.contains(option.player())) return null;
+        if (option.kind() == Option.Kind.HELP && option.activity() != Activity.FIGHTING && helping.containsKey(option.player())) {
+            // Asked along is between that kin and the player; working beside them, one helper is a hand, three are a crowd.
+            if (option.activity() == Activity.FOLLOWING) return option;
+            List<String> others = helping.get(option.player());
+            return option.withScore(option.score() - SHARED * others.size(), option.why() + ", but " + String.join(" and ", others) + " already helps");
+        }
         if (option.kind() != Option.Kind.GATHER || !gathering.containsKey(option.supply())) return option;
         List<String> others = gathering.get(option.supply());
         return option.withScore(option.score() - SHARED * others.size(), option.why() + ", but " + String.join(" and ", others) + " already gets it");

@@ -20,6 +20,7 @@ import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -31,7 +32,8 @@ import java.util.Comparator;
 import java.util.Locale;
 
 /**
- * /kin list, /kin why [npc], /kin think, /kin chunks and /kin reload. For server operators.
+ * /kin list, /kin why [npc], /kin think, /kin chunks and /kin reload, for server operators, and /kin help on|off, for
+ * every player.
  */
 @EventBusSubscriber(modid = KinwrightMod.MODID)
 public final class KinCommand {
@@ -41,13 +43,30 @@ public final class KinCommand {
     static void register(RegisterCommandsEvent event) { register(event.getDispatcher()); }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("kin").requires(source -> source.hasPermission(2))
-                .then(Commands.literal("list").executes(KinCommand::list))
-                .then(Commands.literal("why").executes(context -> why(context, null))
+        dispatcher.register(Commands.literal("kin")
+                .then(Commands.literal("help").executes(context -> help(context, null))
+                        .then(Commands.literal("on").executes(context -> help(context, true)))
+                        .then(Commands.literal("off").executes(context -> help(context, false))))
+                .then(Commands.literal("list").requires(KinCommand::isOperator).executes(KinCommand::list))
+                .then(Commands.literal("why").requires(KinCommand::isOperator).executes(context -> why(context, null))
                         .then(Commands.argument("npc", EntityArgument.entity()).executes(context -> why(context, EntityArgument.getEntity(context, "npc")))))
-                .then(Commands.literal("think").executes(KinCommand::think))
-                .then(Commands.literal("chunks").executes(KinCommand::chunks))
-                .then(Commands.literal("reload").executes(KinCommand::reload)));
+                .then(Commands.literal("think").requires(KinCommand::isOperator).executes(KinCommand::think))
+                .then(Commands.literal("chunks").requires(KinCommand::isOperator).executes(KinCommand::chunks))
+                .then(Commands.literal("reload").requires(KinCommand::isOperator).executes(KinCommand::reload)));
+    }
+
+    private static boolean isOperator(CommandSourceStack source) { return source.hasPermission(2); }
+
+    /** Whether kin come and help this player unasked. Null only shows it. */
+    private static int help(CommandContext<CommandSourceStack> context, @Nullable Boolean wants) throws CommandSyntaxException {
+        ServerPlayer player = context.getSource().getPlayerOrException();
+        KinData data = KinData.of(context.getSource().getServer());
+        if (wants != null) data.setWantsHelp(player.getUUID(), wants);
+        boolean now = data.wantsHelp(player.getUUID());
+        context.getSource().sendSuccess(() -> Component.literal(now
+                ? "Kin come and help when you chop, mine, farm or fight near them. /kin help off to stop that."
+                : "Kin leave you to it unless you ask: sneak and right-click one to ask it along. /kin help on to change that."), false);
+        return now ? 1 : 0;
     }
 
     private static int list(CommandContext<CommandSourceStack> context) {

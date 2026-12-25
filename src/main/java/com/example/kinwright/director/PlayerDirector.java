@@ -15,6 +15,8 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -26,6 +28,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -41,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
 
@@ -61,6 +65,15 @@ public final class PlayerDirector {
     private static final int MOST_PER_TRIP = 64;
     /** After a trip that found nothing, it leaves that supply alone this long. */
     private static final int EMPTY_TRIP_TICKS = 3 * 60 * 20;
+    /** How far from the player a helper works or guards. */
+    private static final int HELP_RANGE = 12;
+    /** A helper further than this from its player walks over again. */
+    private static final double HELP_LEASH = 24;
+    /** It says out loud that it's helping with something else at most this often, and the same thing again after {@link #SPEAK_AGAIN_TICKS}. */
+    private static final int SPEAK_TICKS = 15 * 20;
+    private static final int SPEAK_AGAIN_TICKS = 5 * 60 * 20;
+    /** Clicks on the same kin closer together than this are one click. */
+    private static final int ASK_AGAIN_TICKS = 20;
 
     /** For tests: NeoForge's pretend players count as players too. */
     public static boolean countFakePlayers;
@@ -211,14 +224,22 @@ public final class PlayerDirector {
                 // Asleep: what it was missing last time is a reason to wake it up and look.
                 record.needs.forEach((supply, need) -> needs.put(supply, need * 0.8));
             }
+            if (brain.invitedBy != null && brain.invitedBy(now) == null) {
+                brain.invitedBy = null;
+                if (npc != null) Lines.say(npc, "I'll get back to my own work now.");
+            }
             List<Scoring.PlayerView> players = new ArrayList<>();
+            Vec3 at = npc != null ? npc.position() : Vec3.atCenterOf(record.pos);
             for (ServerPlayer player : online) {
+                PlayerActivity.Doing doing = PlayerActivity.of(player.getUUID(), now, rules.helpStaleTicks());
                 players.add(new Scoring.PlayerView(player.getUUID(), player.getGameProfile().getName(), player.level() == level,
-                        player.getHealth() / player.getMaxHealth(), PlayerNews.diedAt(player.getUUID()), !player.isSpectator()));
+                        player.getHealth() / player.getMaxHealth(), PlayerNews.diedAt(player.getUUID()), !player.isSpectator(),
+                        doing == null ? null : doing.activity(), Math.sqrt(player.distanceToSqr(at)), data.wantsHelp(player.getUUID())));
             }
             KinSettings.Traits traits = settings.traits(record.id);
             String current = brain.goal.kind() == Option.Kind.IDLE ? null : brain.goal.key();
-            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current);
+            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now));
+            if (npc != null) list = Scoring.tooHurtToFight(list, npc.getHealth() / npc.getMaxHealth());
             brain.lastOptions = list;
             options.put(record.id, list);
             names.put(record.id, npc != null ? npc.getDisplayName().getString() : record.npcId);
@@ -329,6 +350,13 @@ public final class PlayerDirector {
                 npc.setRoleOverride(homeWorker(rules));
                 say(npc, brain, "I'm going to see how " + pick.playerName() + " is doing.");
             }
+            case HELP -> {
+                brain.player = pick.player();
+                brain.setPhase(Phase.JOIN, now);
+                npc.setRoleOverride(homeWorker(rules));
+                say(npc, brain, pick.activity() == Activity.FOLLOWING ? "I'm coming along with " + pick.playerName() + "."
+                        : "I'm going to help " + pick.playerName() + " " + pick.activity().helping() + ".");
+            }
         }
     }
 
@@ -379,8 +407,25 @@ public final class PlayerDirector {
                     finish(npc, brain, now, "There's no room in a chest at home, so I'm keeping it.");
                 }
             }
-            case VISIT, CHAT -> {
+            case VISIT, CHAT, JOIN, FOLLOW -> {
                 if (playerOf(npc, brain) == null) goHome(npc, record, brain, now, "I couldn't find them. I'm going home.");
+            }
+            case HELP -> {
+                ServerPlayer player = playerOf(npc, brain);
+                if (player == null) {
+                    goHome(npc, record, brain, now, "They're gone. I'm heading home.");
+                } else if (brain.goal.activity() == Activity.FIGHTING && npc.getHealth() / npc.getMaxHealth() < Scoring.TOO_HURT) {
+                    Lines.say(npc, "I'm hurt, " + player.getGameProfile().getName() + ". I have to get out of here!");
+                    brain.goal = Option.idle(Scoring.IDLE, "too hurt to fight");
+                    goHome(npc, record, brain, now, "I'm hurt. I'm going home.");
+                } else if (Supplies.freeSlots(bags) <= 2) {
+                    goHome(npc, record, brain, now, "My bags are full. I'm taking this home.");
+                } else if (npc.distanceTo(player) > HELP_LEASH) {
+                    brain.setPhase(Phase.JOIN, now); // they moved on: catch up
+                    npc.setRoleOverride(homeWorker(rules));
+                } else if (npc.home() == null || player.blockPosition().distManhattan(npc.home()) > 6) {
+                    npc.setHome(player.blockPosition());
+                }
             }
             default -> {}
         }
@@ -433,8 +478,82 @@ public final class PlayerDirector {
                 record.lastVisit.put(player.getUUID(), now);
                 brain.setPhase(Phase.CHAT, now);
             }
+            case JOIN -> {
+                ServerPlayer player = playerOf(npc, brain);
+                if (player != null) joinIn(npc, brain, player, now);
+            }
             default -> {}
         }
+    }
+
+    /** It's next to the player it came to help: it starts. */
+    private static void joinIn(NpcEntity npc, Brain brain, ServerPlayer player, long now) {
+        Activity activity = Objects.requireNonNullElse(brain.goal.activity(), Activity.FOLLOWING);
+        String name = player.getGameProfile().getName();
+        if (activity != brain.saidFor && now - brain.spokeAt > SPEAK_TICKS || now - brain.spokeAt > SPEAK_AGAIN_TICKS) {
+            Lines.say(npc, Lines.helping(activity, name, npc.getRandom()));
+            brain.spokeAt = now;
+            brain.saidFor = activity;
+        }
+        switch (activity) {
+            case FOLLOWING -> {
+                brain.setPhase(Phase.FOLLOW, now);
+                say(npc, brain, "I'm coming along with " + name + ".");
+            }
+            case FIGHTING -> {
+                npc.setHome(player.blockPosition());
+                npc.setRoleOverride(new Role.Guard(4, HELP_RANGE, true, Set.of()));
+                brain.setPhase(Phase.HELP, now);
+                say(npc, brain, "I'm fighting beside " + name + ".");
+            }
+            default -> {
+                npc.setHome(player.blockPosition());
+                npc.setRoleOverride(new Role.Worker(List.of(activity.supply.job()), HELP_RANGE, null, "", 1, "How is the work going?"));
+                brain.setPhase(Phase.HELP, now);
+                brain.idleThinks = 0;
+                say(npc, brain, "I'm helping " + name + " " + activity.helping() + ".");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ being asked along
+
+    /** Sneaking and right-clicking kin asks it along, or lets it go again. In creative, that opens Mobwright's editor instead. */
+    @SubscribeEvent
+    static void clicked(PlayerInteractEvent.EntityInteractSpecific event) {
+        if (event.getHand() != InteractionHand.MAIN_HAND || !(event.getEntity() instanceof ServerPlayer player)) return;
+        if (!player.isSecondaryUseActive() || player.isCreative() || !(event.getTarget() instanceof NpcEntity npc)) return;
+        if (askAlong(npc, player)) {
+            event.setCanceled(true);
+            event.setCancellationResult(InteractionResult.SUCCESS);
+        }
+    }
+
+    /**
+     * The player asks it for a hand, or, if it's already with them, lets it go. False if it isn't kin, or is hired.
+     * It comes along for a while, helps with what they do, and follows them in between.
+     */
+    public static boolean askAlong(NpcEntity npc, ServerPlayer player) {
+        Brain brain = brainOf(npc);
+        if (brain == null || !KinFile.isKin(npc.npcId()) || npc.isHired()) return false;
+        MinecraftServer server = player.getServer();
+        long now = server.overworld().getGameTime();
+        String name = player.getGameProfile().getName();
+        // Holding the button down clicks again and again: only the first one counts.
+        if (now - brain.askedAt < ASK_AGAIN_TICKS) return true;
+        brain.askedAt = now;
+        if (player.getUUID().equals(brain.invitedBy(now))) {
+            brain.invitedBy = null;
+            Lines.say(npc, "Alright, " + name + ". I'll get back to my own work.");
+        } else {
+            brain.invitedBy = player.getUUID();
+            brain.invitedUntil = now + Rules.current().inviteTicks();
+            Lines.say(npc, Lines.askedAlong(name, npc.getRandom()));
+            brain.spokeAt = now;
+            brain.saidFor = Activity.FOLLOWING;
+        }
+        think(server, Rules.current());
+        return true;
     }
 
     private static void greet(NpcEntity npc, Brain brain, ServerPlayer player, Option.Reason reason) {
@@ -474,10 +593,10 @@ public final class PlayerDirector {
         KinRecord record = record(level.getServer(), npc);
         if (record == null) return;
         Vec3 spot = goal;
-        if (brain.phase == Phase.VISIT) {
+        if (brain.phase == Phase.VISIT || brain.phase == Phase.JOIN || brain.phase == Phase.FOLLOW) {
             Vec3 away = npc.position().subtract(goal);
             away = away.horizontalDistance() < 1 ? new Vec3(1, 0, 0) : new Vec3(away.x, 0, away.z).normalize();
-            Vec3 near = goal.add(away.scale(12));
+            Vec3 near = goal.add(away.scale(brain.phase == Phase.VISIT ? 12 : 5));
             int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) Math.floor(near.x), (int) Math.floor(near.z));
             spot = new Vec3(near.x, y, near.z);
         }

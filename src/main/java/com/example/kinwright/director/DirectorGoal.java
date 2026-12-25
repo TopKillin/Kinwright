@@ -23,6 +23,8 @@ public final class DirectorGoal extends Goal {
     /** Ticks without getting closer before it gives up walking and appears there. */
     private static final int STUCK = 400;
     private static final int CHAT_TICKS = 80;
+    /** A kin that comes along keeps about this far behind. */
+    private static final double FOLLOW_CLOSE = 4;
 
     private final NpcEntity npc;
     private double closest;
@@ -79,8 +81,17 @@ public final class DirectorGoal extends Goal {
         double x = goal.x - npc.getX();
         double z = goal.z - npc.getZ();
         double distance = Math.sqrt(x * x + z * z);
-        boolean visiting = brain.phase == Phase.VISIT;
-        if (distance <= (visiting ? 3 : 2.5) && Math.abs(goal.y - npc.getY()) <= 3) {
+        boolean visiting = brain.phase == Phase.VISIT || brain.phase == Phase.JOIN || brain.phase == Phase.FOLLOW;
+        if (brain.phase == Phase.FOLLOW && distance <= FOLLOW_CLOSE) {
+            // Close enough: it waits, watching where they go.
+            npc.getNavigation().stop();
+            closest = Double.MAX_VALUE;
+            stuck = 0;
+            ServerPlayer player = PlayerDirector.playerOf(npc, brain);
+            if (player != null) npc.getLookControl().setLookAt(player, 30, 30);
+            return;
+        }
+        if (brain.phase != Phase.FOLLOW && distance <= (visiting ? 3 : 2.5) && Math.abs(goal.y - npc.getY()) <= 3) {
             npc.getNavigation().stop();
             closest = Double.MAX_VALUE;
             PlayerDirector.arrived(npc, brain);
@@ -97,7 +108,7 @@ public final class DirectorGoal extends Goal {
             return;
         }
         if (ticks % 20 != 1 && !npc.getNavigation().isDone()) return;
-        double speed = visiting ? 1.15 : 1;
+        double speed = brain.phase == Phase.FOLLOW && distance > 10 ? 1.3 : visiting ? 1.15 : 1;
         Vec3 step = distance > STEP + 4 ? LandRandomPos.getPosTowards(npc, STEP, 7, goal) : null;
         if (step != null) npc.getNavigation().moveTo(step.x, step.y, step.z, speed);
         else npc.getNavigation().moveTo(goal.x, goal.y, goal.z, speed);
@@ -105,7 +116,7 @@ public final class DirectorGoal extends Goal {
 
     @Nullable
     private Vec3 goal(Brain brain) {
-        if (brain.phase == Phase.VISIT) {
+        if (brain.phase == Phase.VISIT || brain.phase == Phase.JOIN || brain.phase == Phase.FOLLOW) {
             ServerPlayer player = PlayerDirector.playerOf(npc, brain);
             return player == null ? null : player.position();
         }
