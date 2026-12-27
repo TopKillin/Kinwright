@@ -1,9 +1,41 @@
 # Kinwright
 
-A director for Mobwright NPCs that live like players ("kin"). Every few seconds each kin weighs what it could do next, the
-work is shared out so two kin don't do the same thing, and each one carries out its part. Needs Mobwright.
+A director for [Mobwright](https://github.com/TopKillin/Mobwright) NPCs that live like players ("kin"). Every few
+seconds each kin weighs what it could do next: gather supplies, look in on a player, help someone who's chopping or
+fighting, put up a building, go for an achievement, or defend its home. The work is shared out so two kin don't do the
+same thing, and each one carries out its part.
 
-## Step 1
+## Install
+
+Put the Kinwright jar and the [Mobwright](https://github.com/TopKillin/Mobwright/releases) jar (0.1.0-beta.5 or newer)
+in the `mods` folder of a NeoForge 1.21.1 install (21.1.150 or newer). [Worldwright](https://github.com/TopKillin/Worldwright)
+is optional. On a server, the server and every player need the same versions. This is a beta, so back up
+your worlds.
+
+## Quick start
+
+1. Make a world with cheats on.
+2. Make a Mobwright NPC in `config/mobwright/npcs/settler.yml`:
+
+   ```yaml
+   settler:
+     name: Sam
+     title: Settler
+     health: 40
+     can-be-hurt: true
+     equipment: { hand: iron_axe }
+   ```
+
+3. Name it in `config/kinwright/kin.json` (written the first time the game starts):
+
+   ```json
+   { "kin": { "settler": { "wants": { "wood": 64, "stone": 32, "food": 16 }, "builds": ["cottage"] } } }
+   ```
+
+4. `/mobwright reload` and `/kin reload`, then `/mobwright npc place settler` beside a chest. Sam's home is where he
+   stands. `/kin why` shows what he's thinking.
+
+## Gathering, visiting and chunk loading
 
 - **Gather supplies.** A kin counts the wood, stone and food in the chests and barrels around its home and in its bags.
   If it's short, it picks a place in loaded land (a stand of trees, bare stone, or the fields at home), walks there,
@@ -16,7 +48,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   5 kin, off while nobody is online). The square moves with them and is saved with the world. A sleeping kin can be
   woken up this way when it wants to do something.
 
-## Step 2: working together
+## Working together
 
 - **Pitching in.** A kin notices a player within 48 blocks who is chopping trees, mining or farming (a few logs, stone or
   ripe crops in a row), walks over and does the same beside them with its Mobwright job. What it gathers goes into
@@ -31,7 +63,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
 - **Leave me alone.** `/kin help off` stops kin coming to help you unasked; asking one along still works.
   `/kin help on` turns it back on.
 
-## Step 3: putting up buildings
+## Putting up buildings
 
 - **A list of buildings.** Give a kin `"builds": ["cottage", "shed"]` in kin.json, with buildings from
   `config/mobwright/buildings` (Mobwright's `/mobwright building save` makes your own). It puts them up near its home
@@ -48,7 +80,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   "I need 1 Red Bed, 5 Glass Pane and 2 Torch to finish the cottage. Could someone put some in my chest?" It looks
   again every two minutes, and asks again at most every ten.
 
-## Step 4: achievements
+## Achievements
 
 - **Their own list.** Each kin keeps count of what it does: logs, stone and food gathered, buildings finished, things
   crafted, monsters defeated, times it helped a player, visits, and food given to hurt players. Doing enough earns an
@@ -62,7 +94,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   title, a description, a counter (wood, stone, food, built, crafted, monsters, helped, visits, gifts, defended) and an amount.
   `"announce": false` keeps them out of chat. A kin that has done enough already earns a new one at once.
 
-## Step 5 (this version): with Worldwright
+## With Worldwright
 
 Worldwright isn't needed. When it's installed too, kin live in its world of factions:
 
@@ -102,7 +134,7 @@ Then `/kin reload`. Settings for the director, helping and chunk loading are in 
 - `/kin chunks`: chunk loading settings and who loads what
 - `/kin reload`: read kin.json and achievements.json again
 
-## Building
+## Building from source
 
-Kinwright builds against the Mobwright jar named in gradle.properties (`mobwright_jar`). Build that first with
-`gradlew jar` in ../Mobwright. It needs a Mobwright with the hooks for other mods (role overrides, `NpcEntity.goals()`).
+Kinwright builds against the Mobwright jar named in gradle.properties (`mobwright_jar`): put Mobwright 0.1.0-beta.5 or
+newer there (its release jar, or `gradlew jar` in ../Mobwright), then `gradlew build`.

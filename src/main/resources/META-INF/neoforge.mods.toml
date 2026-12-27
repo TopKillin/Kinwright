@@ -7,7 +7,7 @@ modId = "${mod_id}"
 version = "${mod_version}"
 displayName = "${mod_name}"
 description = '''
-A director for Mobwright NPCs that live like players: they gather supplies, look in on you, and keep their own chunks loaded while they work.
+A director for Mobwright NPCs that live like players: they gather supplies, look in on you, help you work and fight, put up buildings, earn their own achievements, and with Worldwright defend their faction's land.
 '''
 
 [[dependencies.${mod_id}]]
