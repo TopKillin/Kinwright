@@ -27,7 +27,7 @@ import java.util.Map;
 public final class KinFile {
     private static final String EXAMPLE = """
             {
-              "_help": "Each key under 'kin' is the id of a Mobwright NPC (from config/mobwright/npcs). Every NPC of that id becomes kin: the director tells it what to do next. diligent and caring go from 0 to 1; leave them out and each NPC gets its own. wants is how much of each supply (wood, stone, food) it likes to keep in the chests near its home. builds are Mobwright buildings (config/mobwright/buildings) it puts up near its home, one after the other. After a change: /kin reload",
+              "_help": "Each key under 'kin' is the id of a Mobwright NPC (from config/mobwright/npcs). Every NPC of that id becomes kin: the director tells it what to do next. diligent and caring go from 0 to 1; leave them out and each NPC gets its own. wants is how much of each supply (wood, stone, food) it likes to keep in the chests near its home. builds are Mobwright buildings (config/mobwright/buildings) it puts up near its home, one after the other. With Worldwright, faction is the faction it sides with: \"land\" (the default) for whoever owns its home, a faction id, or \"none\". After a change: /kin reload",
               "kin": {
                 "_example_settler": { "diligent": 0.7, "caring": 0.5, "wants": { "wood": 64, "stone": 64, "food": 16 }, "builds": ["cottage"] }
               }
@@ -112,11 +112,20 @@ public final class KinFile {
                 problems.add("kin '" + id + "': wants is written like { \"wood\": 64 }");
             }
             List<KinSettings.BuildPlan> builds = builds(options, id, problems);
-            for (String key : options.keySet()) {
-                if (!List.of("diligent", "caring", "wants", "builds").contains(key) && !key.startsWith("_"))
-                    problems.add("kin '" + id + "': '" + key + "' isn't an option. Available: diligent, caring, wants, builds");
+            String faction = KinSettings.LAND;
+            if (options.has("faction")) {
+                JsonElement value = options.get("faction");
+                if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString() && value.getAsString().matches("[a-z0-9_-]+")) {
+                    faction = value.getAsString();
+                } else {
+                    problems.add("kin '" + id + "': faction is a Worldwright faction id, \"land\" (whoever owns its home) or \"none\"");
+                }
             }
-            result.put(id, new KinSettings(diligent, caring, wants, builds));
+            for (String key : options.keySet()) {
+                if (!List.of("diligent", "caring", "wants", "builds", "faction").contains(key) && !key.startsWith("_"))
+                    problems.add("kin '" + id + "': '" + key + "' isn't an option. Available: diligent, caring, wants, builds, faction");
+            }
+            result.put(id, new KinSettings(diligent, caring, wants, builds, faction));
         }
         return result;
     }

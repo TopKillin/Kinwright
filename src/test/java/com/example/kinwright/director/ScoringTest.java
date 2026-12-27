@@ -295,4 +295,26 @@ class ScoringTest {
         assertEquals(plain.score() + Scoring.CLOSE * 30 / 32.0, close.get(0).score(), 1e-9);
         assertTrue(close.get(0).why().endsWith("and it's on its way to 'Timber!' (30 of 32 stone gathered)"), close.get(0).why());
     }
+
+    @Test
+    void defendsItsHomeBeforeAnythingButAsking() {
+        List<Option> attacked = Scoring.options(kin(), KEEN, needs(1, 1, 1), Map.of(), List.of(busy(Activity.CHOPPING, 10, true)), NOW, RULES,
+                null, null, null, Map.of(), "its home is being fought over");
+        assertEquals(Option.Kind.DEFEND, attacked.get(0).kind());
+        assertEquals("defend", attacked.get(0).key());
+        assertTrue(attacked.get(0).score() > Scoring.FIGHT, "more than a fight beside a player");
+        List<Option> hurt = Scoring.tooHurtToFight(attacked, 0.2);
+        assertNotEquals(Option.Kind.DEFEND, hurt.get(0).kind(), "but not when it's badly hurt itself");
+        assertTrue(Scoring.options(kin(), KEEN, needs(1, 1, 1), Map.of(), List.of(), NOW, RULES, null, null, null, Map.of(), null).stream()
+                .noneMatch(option -> option.kind() == Option.Kind.DEFEND), "and not while all is quiet");
+    }
+
+    @Test
+    void leavesPlayersOfAnotherFactionAloneUnlessAsked() {
+        Scoring.PlayerView rival = new Scoring.PlayerView(ALEX, "Alex", true, 1, -1, true, Activity.CHOPPING, 10, true, true);
+        Option help = options(needs(0, 0, 0), rival, RULES, null).stream().filter(option -> option.kind() == Option.Kind.HELP).findFirst().orElseThrow();
+        assertEquals(0, help.score());
+        assertTrue(help.why().contains("another faction"), help.why());
+        assertEquals(Option.Kind.HELP, options(needs(0, 0, 0), rival, RULES, ALEX).get(0).kind(), "asked along, it comes anyway");
+    }
 }

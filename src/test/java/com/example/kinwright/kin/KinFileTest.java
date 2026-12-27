@@ -77,4 +77,18 @@ class KinFileTest {
         KinRecord again = KinRecord.load(record.save());
         assertEquals(record.builds, again.builds);
     }
+
+    @Test
+    void readsTheFactionItSidesWith() {
+        List<String> problems = new ArrayList<>();
+        Map<String, KinSettings> kin = KinFile.parse("""
+                { "kin": { "a": { }, "b": { "faction": "river_folk" }, "c": { "faction": "none" }, "d": { "faction": "Big Town" } } }
+                """, problems);
+        assertEquals(KinSettings.LAND, kin.get("a").faction(), "whoever owns its home, unless the file says");
+        assertEquals("river_folk", kin.get("b").faction());
+        assertEquals(KinSettings.NO_FACTION, kin.get("c").faction());
+        assertEquals(KinSettings.LAND, kin.get("d").faction());
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("faction is a Worldwright faction id"));
+    }
 }

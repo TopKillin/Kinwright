@@ -43,14 +43,24 @@ public final class Scoring {
      * @param doing     what they're busy with, or null
      * @param distance  how far they are from the kin, in blocks
      * @param wantsHelp false if they turned helping off for themselves
+     * @param otherSide with Worldwright: they side with another faction than the kin
      */
     public record PlayerView(UUID id, String name, boolean sameDimension, double health, long diedAt, boolean visible,
-                             @Nullable Activity doing, double distance, boolean wantsHelp) {
+                             @Nullable Activity doing, double distance, boolean wantsHelp, boolean otherSide) {
         /** Not busy, and close by. */
         public PlayerView(UUID id, String name, boolean sameDimension, double health, long diedAt, boolean visible) {
-            this(id, name, sameDimension, health, diedAt, visible, null, 8, true);
+            this(id, name, sameDimension, health, diedAt, visible, null, 8, true, false);
+        }
+
+        public PlayerView(UUID id, String name, boolean sameDimension, double health, long diedAt, boolean visible,
+                          @Nullable Activity doing, double distance, boolean wantsHelp) {
+            this(id, name, sameDimension, health, diedAt, visible, doing, distance, wantsHelp, false);
         }
     }
+
+    /** Defending its home when the land is fought over: as urgent as a fight beside a player, more for a caring kin. */
+    public static final double DEFEND = 0.75;
+    public static final double DEFEND_CARING = 0.2;
 
     /** What helping a player is worth: fights come before work, and nothing comes before being asked. */
     public static final double ASKED = 0.9;
@@ -65,7 +75,7 @@ public final class Scoring {
         if (health >= TOO_HURT) return options;
         List<Option> result = new ArrayList<>();
         for (Option option : options) {
-            boolean fight = option.kind() == Option.Kind.HELP && option.activity() == Activity.FIGHTING;
+            boolean fight = option.kind() == Option.Kind.HELP && option.activity() == Activity.FIGHTING || option.kind() == Option.Kind.DEFEND;
             result.add(fight ? option.withScore(0, option.why() + ", but it's too hurt to fight (" + Math.round(health * 100) + "% health)") : option);
         }
         result.sort(Comparator.comparingDouble(Option::score).reversed());
@@ -125,8 +135,18 @@ public final class Scoring {
     public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
                                        List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy,
                                        @Nullable BuildView build, Map<Counter, Achievements.Next> goals) {
+        return options(kin, traits, needs, noSite, players, now, rules, current, invitedBy, build, goals, null);
+    }
+
+    /** @param attacked why its home needs defending, or null if it doesn't */
+    public static List<Option> options(KinRecord kin, KinSettings.Traits traits, Map<Supply, Double> needs, Map<Supply, String> noSite,
+                                       List<PlayerView> players, long now, Rules rules, @Nullable String current, @Nullable UUID invitedBy,
+                                       @Nullable BuildView build, Map<Counter, Achievements.Next> goals, @Nullable String attacked) {
         List<Option> options = new ArrayList<>();
         options.add(Option.idle(IDLE, "nothing better to do"));
+        if (attacked != null) {
+            options.add(new Option(Option.Kind.DEFEND, null, null, "", Option.Reason.NONE, DEFEND + DEFEND_CARING * traits.caring(), attacked));
+        }
         if (build != null) {
             options.add(Option.build(build.key(), build.ready() ? BUILD + BUILD_DILIGENT * traits.diligent() : 0,
                     "wants to build " + build.building() + (build.why().isEmpty() ? "" : ", " + build.why())));
@@ -186,6 +206,7 @@ public final class Scoring {
             case GATHER -> List.of(Counter.of(option.supply()));
             case CHECK_ON -> List.of(Counter.VISITS);
             case BUILD -> List.of(Counter.BUILT);
+            case DEFEND -> List.of(Counter.DEFENDED);
             case HELP -> switch (option.activity()) {
                 case FOLLOWING -> List.of();
                 case FIGHTING -> List.of(Counter.MONSTERS, Counter.HELPED);
@@ -232,6 +253,7 @@ public final class Scoring {
         if (!rules.helping() || !player.wantsHelp() || doing == null || doing == Activity.FOLLOWING || player.distance() > rules.helpRange()) return null;
         double caring = 0.5 + 0.5 * traits.caring();
         String why = player.name() + " is " + doing.id() + " " + Math.round(player.distance()) + " blocks away";
+        if (player.otherSide()) return Option.help(player.id(), player.name(), doing, 0, why + ", but they side with another faction");
         if (doing == Activity.FIGHTING) return Option.help(player.id(), player.name(), doing, FIGHT * caring, why);
         double need = needs.getOrDefault(doing.supply, 0.0);
         if (need > 0) {

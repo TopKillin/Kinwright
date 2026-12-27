@@ -115,7 +115,8 @@ public final class KinCommand {
         Brain brain = PlayerDirector.brainOf(record.id);
         NpcEntity npc = PlayerDirector.entityOf(server, record);
         Component name = npc != null ? npc.getDisplayName() : Component.literal(record.npcId);
-        context.getSource().sendSuccess(() -> Component.empty().append(name).append(": ")
+        String side = brain == null || brain.faction() == null ? "" : " (sides with " + brain.faction() + ")";
+        context.getSource().sendSuccess(() -> Component.empty().append(name).append(side + ": ")
                 .append(brain == null ? "hasn't thought yet" : brain.goal().label() + phase(brain)).withStyle(ChatFormatting.YELLOW), false);
         if (brain == null) return 0;
         for (Option option : brain.lastOptions()) {

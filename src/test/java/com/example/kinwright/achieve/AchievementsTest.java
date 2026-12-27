@@ -25,7 +25,7 @@ class AchievementsTest {
         boolean[] announce = {false};
         List<Achievement> all = Achievements.parse(Achievements.EXAMPLE, problems, announce);
         assertEquals(List.of(), problems);
-        assertEquals(13, all.size());
+        assertEquals(14, all.size());
         assertTrue(announce[0]);
         assertEquals(new Achievement("timber", "Timber!", "Gather 16 logs", Counter.WOOD, 16), all.get(0));
         for (Counter counter : Counter.values()) {

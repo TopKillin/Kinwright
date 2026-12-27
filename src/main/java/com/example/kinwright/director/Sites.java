@@ -12,6 +12,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 import javax.annotation.Nullable;
+import java.util.function.Predicate;
 
 /**
  * Finding a place to gather a supply. Only chunks that are loaded already are searched: looking further would load the
@@ -45,16 +46,22 @@ public final class Sites {
 
     /** @param log for wood: only trees of this kind count. Null for any */
     public static Site find(ServerLevel level, Supply supply, BlockPos base, int range, @Nullable Block log) {
+        return find(level, supply, base, range, log, pos -> true);
+    }
+
+    /** @param mayGo with Worldwright: not on another faction's land, nor where it's fought over */
+    public static Site find(ServerLevel level, Supply supply, BlockPos base, int range, @Nullable Block log, Predicate<BlockPos> mayGo) {
         return switch (supply) {
-            case WOOD -> bestChunk(level, base, range, true, log);
-            case STONE -> bestChunk(level, base, range, false, null);
+            case WOOD -> bestChunk(level, base, range, true, log, mayGo);
+            case STONE -> bestChunk(level, base, range, false, null, mayGo);
             case FOOD -> fields(level, base);
         };
     }
 
     /** The loaded chunk with the most trees, or bare stone, for its distance. */
-    private static Site bestChunk(ServerLevel level, BlockPos base, int range, boolean trees, @Nullable Block log) {
+    private static Site bestChunk(ServerLevel level, BlockPos base, int range, boolean trees, @Nullable Block log, Predicate<BlockPos> mayGo) {
         BlockPos best = null;
+        boolean elsewhere = false;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (int cx = (base.getX() - range) >> 4; cx <= (base.getX() + range) >> 4; cx++) {
             for (int cz = (base.getZ() - range) >> 4; cz <= (base.getZ() + range) >> 4; cz++) {
@@ -76,6 +83,10 @@ public final class Sites {
                     }
                 }
                 if (found < (trees ? LEAST_TREES : LEAST_STONE) || spot == null) continue;
+                if (!mayGo.test(spot)) {
+                    elsewhere = true;
+                    continue;
+                }
                 double distance = Math.sqrt(spot.distSqr(base));
                 if (distance > range) continue;
                 double score = found * (trees ? 4 : 1) - distance / 8;
@@ -86,6 +97,7 @@ public final class Sites {
             }
         }
         if (best != null) return Site.at(best);
+        if (elsewhere) return Site.none(trees ? "the trees nearby are on another faction's land" : "the stone nearby is on another faction's land");
         if (log != null) return Site.none("there are no " + log.getName().getString().toLowerCase(java.util.Locale.ROOT) + " trees nearby");
         return Site.none(trees ? "there are no trees nearby" : "there's no bare stone nearby");
     }

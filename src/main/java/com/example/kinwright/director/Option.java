@@ -14,7 +14,7 @@ import java.util.UUID;
  */
 public record Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, String playerName, Reason reason, double score, String why,
                      @Nullable Activity activity, @Nullable String build) {
-    public enum Kind { IDLE, GATHER, CHECK_ON, HELP, BUILD }
+    public enum Kind { IDLE, GATHER, CHECK_ON, HELP, BUILD, DEFEND }
 
     public Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, String playerName, Reason reason, double score, String why) {
         this(kind, supply, player, playerName, reason, score, why, null, null);
@@ -46,6 +46,7 @@ public record Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, 
             case CHECK_ON -> "check_on:" + player;
             case HELP -> "help:" + player + ":" + activity.id();
             case BUILD -> "build:" + build;
+            case DEFEND -> "defend";
         };
     }
 
@@ -59,6 +60,7 @@ public record Option(Kind kind, @Nullable Supply supply, @Nullable UUID player, 
             case CHECK_ON -> "check on " + playerName;
             case HELP -> "help " + playerName + " " + activity.helping();
             case BUILD -> "build " + building();
+            case DEFEND -> "defend home";
         };
     }
 }

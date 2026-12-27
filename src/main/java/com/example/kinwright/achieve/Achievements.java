@@ -29,7 +29,7 @@ import java.util.Map;
 public final class Achievements {
     static final String EXAMPLE = """
             {
-              "_help": "Achievements kin earn by doing things often enough. counter is one of: wood, stone, food (gathered), built (buildings finished), crafted, monsters (defeated), helped (times it helped a player), visits (to players), gifts (food given to hurt players). Kin go after the next one they're close to. announce: false keeps it out of chat. After a change: /kin reload",
+              "_help": "Achievements kin earn by doing things often enough. counter is one of: wood, stone, food (gathered), built (buildings finished), crafted, monsters (defeated), helped (times it helped a player), visits (to players), gifts (food given to hurt players), defended (times it defended its home, with Worldwright). Kin go after the next one they're close to. announce: false keeps it out of chat. After a change: /kin reload",
               "announce": true,
               "achievements": {
                 "timber": { "title": "Timber!", "description": "Gather 16 logs", "counter": "wood", "amount": 16 },
@@ -44,7 +44,8 @@ public final class Achievements {
                 "defender": { "title": "Defender", "description": "Defeat 25 monsters", "counter": "monsters", "amount": 25 },
                 "helping_hand": { "title": "Helping Hand", "description": "Help a player 5 times", "counter": "helped", "amount": 5 },
                 "good_neighbour": { "title": "Good Neighbour", "description": "Visit players 10 times", "counter": "visits", "amount": 10 },
-                "caretaker": { "title": "Caretaker", "description": "Give food to a hurt player", "counter": "gifts", "amount": 1 }
+                "caretaker": { "title": "Caretaker", "description": "Give food to a hurt player", "counter": "gifts", "amount": 1 },
+                "home_guard": { "title": "Home Guard", "description": "Defend its home when it's fought over (with Worldwright)", "counter": "defended", "amount": 1 }
               }
             }
             """;

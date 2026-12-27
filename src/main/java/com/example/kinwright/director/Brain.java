@@ -59,6 +59,9 @@ public final class Brain {
     Map<com.example.kinwright.achieve.Counter, com.example.kinwright.achieve.Achievements.Next> goals = Map.of();
     /** The help goal it last counted for its achievements. */
     @Nullable String countedHelp;
+    /** With Worldwright: the faction it sides with, and whether its home is fought over, from the last think. */
+    @Nullable String faction;
+    boolean attacked;
     /** What it thought of last time, best first, for /kin why. */
     List<Option> lastOptions = List.of();
     private final Map<Supply, Sites.Site> sites = new EnumMap<>(Supply.class);
@@ -68,6 +71,9 @@ public final class Brain {
     public Option goal() { return goal; }
 
     public Phase phase() { return phase; }
+
+    @Nullable
+    public String faction() { return faction; }
 
     public List<Option> lastOptions() { return lastOptions; }
 

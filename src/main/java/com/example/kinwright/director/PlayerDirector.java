@@ -9,6 +9,7 @@ import com.example.kinwright.kin.KinData;
 import com.example.kinwright.kin.KinFile;
 import com.example.kinwright.kin.KinRecord;
 import com.example.kinwright.kin.KinSettings;
+import com.example.kinwright.link.Territory;
 import com.example.mobwright.mob.Mobs;
 import com.example.mobwright.npc.NpcEntity;
 import com.example.mobwright.npc.Role;
@@ -55,6 +56,7 @@ import java.util.Set;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.Predicate;
 
 /**
  * The player director: every few seconds each kin weighs what it could do ({@link Scoring}), the work is shared out, and
@@ -82,6 +84,10 @@ public final class PlayerDirector {
     private static final int SPEAK_AGAIN_TICKS = 5 * 60 * 20;
     /** It asks for the same blocks again at most this often. */
     private static final int ASK_FOR_BLOCKS_AGAIN_TICKS = 10 * 60 * 20;
+    /** How far around its home it fights when the land is fought over. */
+    private static final int DEFEND_RANGE = 24;
+    /** What a finished building adds to its faction's influence there, out of 100. */
+    private static final float BUILT_INFLUENCE = 25;
     /** Clicks on the same kin closer together than this are one click. */
     private static final int ASK_AGAIN_TICKS = 20;
 
@@ -220,6 +226,8 @@ public final class PlayerDirector {
             if (npc != null) {
                 record.pos = npc.blockPosition();
                 notice(npc, record, now);
+                brain.faction = factionOf(level, record, settings);
+                brain.attacked = Territory.get().contested(level, record.base);
                 countGathering(npc, record, brain);
                 progress(npc, record, brain, rules, now);
                 Achievements.award(server, record, npc.getDisplayName());
@@ -251,9 +259,10 @@ public final class PlayerDirector {
                     }
                     // For its building it needs the right kind of tree; for itself, any kind does.
                     Sites.Site site = brain.site(supply, now, () -> {
-                        if (supply != Supply.WOOD || buildLog == null) return Sites.find(level, supply, record.base, rules.siteRange());
-                        Sites.Site right = Sites.find(level, supply, record.base, rules.siteRange(), buildLog);
-                        return right.pos() == null && woodForItself ? Sites.find(level, supply, record.base, rules.siteRange()) : right;
+                        Predicate<BlockPos> ours = mayGo(level, brain.faction);
+                        if (supply != Supply.WOOD || buildLog == null) return Sites.find(level, supply, record.base, rules.siteRange(), null, ours);
+                        Sites.Site right = Sites.find(level, supply, record.base, rules.siteRange(), buildLog, ours);
+                        return right.pos() == null && woodForItself ? Sites.find(level, supply, record.base, rules.siteRange(), null, ours) : right;
                     });
                     if (site.pos() == null) noSite.put(supply, site.whyNot());
                 }
@@ -269,13 +278,16 @@ public final class PlayerDirector {
             Vec3 at = npc != null ? npc.position() : Vec3.atCenterOf(record.pos);
             for (ServerPlayer player : online) {
                 PlayerActivity.Doing doing = PlayerActivity.of(player.getUUID(), now, rules.helpStaleTicks());
+                String pledge = brain.faction == null ? null : Territory.get().pledgeOf(player);
                 players.add(new Scoring.PlayerView(player.getUUID(), player.getGameProfile().getName(), player.level() == level,
                         player.getHealth() / player.getMaxHealth(), PlayerNews.diedAt(player.getUUID()), !player.isSpectator(),
-                        doing == null ? null : doing.activity(), Math.sqrt(player.distanceToSqr(at)), data.wantsHelp(player.getUUID())));
+                        doing == null ? null : doing.activity(), Math.sqrt(player.distanceToSqr(at)), data.wantsHelp(player.getUUID()),
+                        pledge != null && !pledge.equals(brain.faction)));
             }
             KinSettings.Traits traits = settings.traits(record.id);
             String current = brain.goal.kind() == Option.Kind.IDLE ? null : brain.goal.key();
-            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now), build, brain.goals);
+            List<Option> list = Scoring.options(record, traits, needs, noSite, players, now, rules, current, brain.invitedBy(now), build, brain.goals,
+                    npc != null && brain.attacked ? "its home is being fought over" : null);
             if (npc != null) list = Scoring.tooHurtToFight(list, npc.getHealth() / npc.getMaxHealth());
             brain.lastOptions = list;
             options.put(record.id, list);
@@ -389,6 +401,15 @@ public final class PlayerDirector {
                 say(npc, brain, "I'm going to see how " + pick.playerName() + " is doing.");
             }
             case BUILD -> startBuilding(npc, record, brain, pick, rules, now);
+            case DEFEND -> {
+                brain.player = null;
+                npc.setHome(record.base);
+                npc.setRoleOverride(new Role.Guard(4, DEFEND_RANGE, true, Set.of()));
+                brain.setPhase(Phase.DEFEND, now);
+                Lines.say(npc, "Our home is under attack! I'm going back to defend it.");
+                say(npc, brain, "I'm defending our home.");
+                countUp(npc, record, Counter.DEFENDED, 1);
+            }
             case HELP -> {
                 brain.player = pick.player();
                 brain.setPhase(Phase.JOIN, now);
@@ -405,6 +426,27 @@ public final class PlayerDirector {
     private static int chasing(Brain brain, Supply supply) {
         Achievements.Next goal = brain.goals.get(Counter.of(supply));
         return goal == null || !brain.goal.why().contains(Scoring.describe(goal)) ? 0 : (int) Math.min(MOST_PER_TRIP, goal.left());
+    }
+
+    /** With Worldwright: the faction it sides with, or null. */
+    @Nullable
+    private static String factionOf(ServerLevel level, KinRecord record, KinSettings settings) {
+        Territory territory = Territory.get();
+        return switch (settings.faction()) {
+            case KinSettings.NO_FACTION -> null;
+            case KinSettings.LAND -> territory.owner(level, record.base);
+            default -> territory.factionExists(level, settings.faction()) ? settings.faction() : null;
+        };
+    }
+
+    /** Where it may gather or build: its own faction's land or nobody's, and not where it's fought over. */
+    private static Predicate<BlockPos> mayGo(ServerLevel level, @Nullable String faction) {
+        Territory territory = Territory.get();
+        if (territory == Territory.NONE) return pos -> true;
+        return pos -> {
+            String owner = territory.owner(level, pos);
+            return (owner == null || owner.equals(faction)) && !territory.contested(level, pos);
+        };
     }
 
     private static void countUp(NpcEntity npc, KinRecord record, Counter counter, long amount) {
@@ -453,7 +495,7 @@ public final class PlayerDirector {
         BlockPos center = next.built() != null ? next.built().center() : null;
         if (center == null) {
             BuildSites.Site site = brain.buildSite(next.key(), now,
-                    () -> BuildSites.find(level, name, next.plan().turn(), record.base, Builds.RANGE, Builds.taken(level)));
+                    () -> BuildSites.find(level, name, next.plan().turn(), record.base, Builds.RANGE, Builds.taken(level), mayGo(level, brain.faction)));
             if (site.pos() == null) return new BuildLook(new Scoring.BuildView(next.key(), name, false, "but " + site.whyNot()), Map.of(), Map.of(), null);
             center = site.pos();
         }
@@ -526,6 +568,8 @@ public final class PlayerDirector {
             KinData.of(level.getServer()).setDirty();
             Lines.say(npc, "The " + built.building() + " is finished!");
             countUp(npc, record, Counter.BUILT, 1);
+            // Settling makes land theirs.
+            if (brain.faction != null) Territory.get().addInfluence(level, built.center(), brain.faction, BUILT_INFLUENCE);
             finish(npc, brain, now, "I just finished the " + built.building() + ".");
             return;
         }
@@ -604,6 +648,15 @@ public final class PlayerDirector {
                 if (playerOf(npc, brain) == null) goHome(npc, record, brain, now, "I couldn't find them. I'm going home.");
             }
             case BUILD -> keepBuilding(npc, record, brain, rules, now);
+            case DEFEND -> {
+                if (!brain.attacked) {
+                    Lines.say(npc, "It's over. Our home is safe.");
+                    finish(npc, brain, now, "Home is safe again.");
+                } else if (npc.getHealth() / npc.getMaxHealth() < Scoring.TOO_HURT) {
+                    Lines.say(npc, "I'm hurt. I can't fight any more!");
+                    finish(npc, brain, now, "I'm too hurt to fight.");
+                }
+            }
             case HELP -> {
                 ServerPlayer player = playerOf(npc, brain);
                 if (player == null) {

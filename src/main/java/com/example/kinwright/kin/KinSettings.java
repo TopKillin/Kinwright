@@ -16,12 +16,21 @@ import java.util.UUID;
  * @param caring   from 0 to 1: how much it cares about the players. Null: each one of them is a bit different
  * @param wants    how many of each supply it likes to have at home
  * @param builds   Mobwright buildings it puts up near its home, one after the other
+ * @param faction  with Worldwright: the id of the faction it sides with, {@link #NO_FACTION}, or {@link #LAND} for whoever
+ *                 owns the land its home is on
  */
-public record KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants, List<BuildPlan> builds) {
-    public static final KinSettings DEFAULT = new KinSettings(null, null, defaultWants(), List.of());
+public record KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants, List<BuildPlan> builds,
+                          String faction) {
+    public static final String LAND = "land";
+    public static final String NO_FACTION = "none";
+    public static final KinSettings DEFAULT = new KinSettings(null, null, defaultWants(), List.of(), LAND);
 
     public KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants) {
-        this(diligent, caring, wants, List.of());
+        this(diligent, caring, wants, List.of(), LAND);
+    }
+
+    public KinSettings(@Nullable Double diligent, @Nullable Double caring, Map<Supply, Integer> wants, List<BuildPlan> builds) {
+        this(diligent, caring, wants, builds, LAND);
     }
 
     /**

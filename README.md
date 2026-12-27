@@ -48,7 +48,7 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   "I need 1 Red Bed, 5 Glass Pane and 2 Torch to finish the cottage. Could someone put some in my chest?" It looks
   again every two minutes, and asks again at most every ten.
 
-## Step 4 (this version): achievements
+## Step 4: achievements
 
 - **Their own list.** Each kin keeps count of what it does: logs, stone and food gathered, buildings finished, things
   crafted, monsters defeated, times it helped a player, visits, and food given to hurt players. Doing enough earns an
@@ -58,9 +58,25 @@ work is shared out so two kin don't do the same thing, and each one carries out 
   its way to 'Timber!' (12 of 16 logs gathered)".
 - **`/kin achievements [npc]`**, for every player, shows what the nearest kin (or that one) has earned, and how far it
   is with the rest.
-- **Your own.** They're in `config/kinwright/achievements.json`, written the first time with 13 to start with. Each has a
-  title, a description, a counter (wood, stone, food, built, crafted, monsters, helped, visits, gifts) and an amount.
+- **Your own.** They're in `config/kinwright/achievements.json`, written the first time with 14 to start with. Each has a
+  title, a description, a counter (wood, stone, food, built, crafted, monsters, helped, visits, gifts, defended) and an amount.
   `"announce": false` keeps them out of chat. A kin that has done enough already earns a new one at once.
+
+## Step 5 (this version): with Worldwright
+
+Worldwright isn't needed. When it's installed too, kin live in its world of factions:
+
+- **A side.** A kin sides with whoever owns the land its home is on. `"faction": "river_folk"` in kin.json picks one,
+  `"faction": "none"` keeps it out of it. `/kin why` shows its side.
+- **Staying off other land.** It gathers and builds only on its own faction's land or on nobody's, and not where the
+  land is fought over. `/kin why` says so: "the trees nearby are on another faction's land".
+- **Defending home.** When the land its home is on is fought over (a raid, a siege), it drops what it's doing, goes
+  home and guards it: "Our home is under attack! I'm going back to defend it." When it's over: "It's over. Our home is
+  safe." A badly hurt kin stays out of it. This counts towards the Home Guard achievement.
+- **Settling.** A finished building adds 25 to its faction's influence there, so the land becomes more theirs.
+- **Other sides.** Players pledged to another faction (`/ww pledge`) get no help unasked; asking one along still works.
+
+Kinwright finds Worldwright by name while the game runs, through its `WorldwrightApi`, so it builds and runs without it.
 
 ## Making an NPC kin
 

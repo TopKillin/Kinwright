@@ -24,7 +24,9 @@ public enum Counter {
     /** Times it went to see how a player was. */
     VISITS("visits to players"),
     /** Food it gave to hurt players. */
-    GIFTS("gifts of food");
+    GIFTS("gifts of food"),
+    /** Times it went home to defend it, with Worldwright. */
+    DEFENDED("times it defended its home");
 
     public final String what;
 

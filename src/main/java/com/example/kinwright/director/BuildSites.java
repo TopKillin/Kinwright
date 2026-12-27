@@ -33,13 +33,19 @@ public final class BuildSites {
      * @param taken the boxes of other buildings, finished or not
      */
     public static Site find(ServerLevel level, String building, int turn, BlockPos base, int range, Collection<BoundingBox> taken) {
+        return find(level, building, turn, base, range, taken, pos -> true);
+    }
+
+    /** @param mayGo with Worldwright: not on another faction's land, nor where it's fought over */
+    public static Site find(ServerLevel level, String building, int turn, BlockPos base, int range, Collection<BoundingBox> taken,
+                            java.util.function.Predicate<BlockPos> mayGo) {
         BoundingBox shape = new BuildTask(building, BlockPos.ZERO, BuildTask.turn(turn), false).box();
         if (shape == null) return new Site(null, "there's no building called " + building + " in config/mobwright/buildings");
         // Nearest first, in rings around its home.
         for (int ring = GAP + 1; ring <= range; ring++) {
             for (BlockPos column : ring(base, ring)) {
                 BlockPos center = fits(level, building, turn, column, base, taken);
-                if (center != null) return new Site(center, "");
+                if (center != null && mayGo.test(center)) return new Site(center, "");
             }
         }
         return new Site(null, "there's no flat, open ground for " + building + " near its home");

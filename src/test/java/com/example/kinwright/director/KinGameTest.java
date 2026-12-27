@@ -10,6 +10,7 @@ import com.example.kinwright.kin.KinData;
 import com.example.kinwright.kin.KinFile;
 import com.example.kinwright.kin.KinRecord;
 import com.example.kinwright.kin.KinSettings;
+import com.example.kinwright.link.Territory;
 import com.example.mobwright.mob.Mobs;
 import com.example.mobwright.npc.NpcEntity;
 import com.mojang.authlib.GameProfile;
@@ -86,6 +87,71 @@ class KinGameTest {
         PlayerDirector.countFakePlayers = false;
         KinFile.use(Map.of());
         Achievements.use(List.of(), false);
+        Territory.Holder.testing = null;
+    }
+
+    /** Worldwright, made up: who owns which land is a rule, and so is where it's fought over. */
+    private static final class Land implements Territory {
+        java.util.function.Function<BlockPos, String> owners = pos -> null;
+        java.util.function.Predicate<BlockPos> fighting = pos -> false;
+        final List<String> influence = new ArrayList<>();
+
+        @Override public String owner(Level level, BlockPos pos) { return owners.apply(pos); }
+        @Override public boolean contested(Level level, BlockPos pos) { return fighting.test(pos); }
+        @Override public String pledgeOf(net.minecraft.world.entity.player.Player player) { return null; }
+        @Override public boolean factionExists(Level level, String faction) { return true; }
+        @Override public String addInfluence(Level level, BlockPos pos, String faction, float amount) {
+            influence.add(faction + " +" + amount + " at " + pos.toShortString());
+            return null;
+        }
+    }
+
+    @Test
+    void defendsItsHomeWhenTheLandIsFoughtOver() {
+        BlockPos base = new BlockPos(-8, -60, 72);
+        kin(0, 0.5, 0.5);
+        Land land = new Land();
+        land.owners = pos -> "townsfolk";
+        Territory.Holder.testing = land;
+        Rules.testing = FAST;
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(100, () -> PlayerDirector.brainOf(npc) != null && "townsfolk".equals(PlayerDirector.brainOf(npc).faction())),
+                "it sides with whoever owns its home");
+        assertNotEquals(Phase.DEFEND, PlayerDirector.brainOf(npc).phase());
+        land.fighting = pos -> pos.distManhattan(base) < 32;
+        assertTrue(game.waitFor(100, () -> PlayerDirector.brainOf(npc).phase() == Phase.DEFEND), "a raid: it defends its home. It thinks: "
+                + game.call(level -> PlayerDirector.brainOf(npc).lastOptions()));
+        assertTrue((boolean) game.call(level -> npc.role() instanceof com.example.mobwright.npc.Role.Guard), "as a guard");
+        assertEquals(1L, (long) game.call(level -> KinData.of(level.getServer()).get(npc.getUUID()).counts.get(Counter.DEFENDED)));
+        land.fighting = pos -> false;
+        assertTrue(game.waitFor(100, () -> PlayerDirector.brainOf(npc).phase() != Phase.DEFEND), "and when it's over, it stops");
+        assertFalse((boolean) game.call(level -> npc.role() instanceof com.example.mobwright.npc.Role.Guard));
+    }
+
+    @Test
+    void doesntGatherOnAnotherFactionsLand() {
+        BlockPos base = new BlockPos(-8, -60, -8);
+        BlockPos chest = base.offset(2, 0, 0);
+        BlockPos foot = base.offset(12, 0, -4);
+        kin(4, 1, 0);
+        Land land = new Land();
+        // Only its home is town land: every tree in the test world is on bandit land.
+        land.owners = pos -> pos.distManhattan(base) <= 5 ? "townsfolk" : "bandits";
+        Territory.Holder.testing = land;
+        Rules.testing = FAST;
+        game.run(level -> {
+            level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 3);
+            tree(level, foot);
+        });
+        NpcEntity npc = place(base);
+        assertTrue(game.waitFor(100, () -> PlayerDirector.brainOf(npc) != null && PlayerDirector.brainOf(npc).lastOptions().stream()
+                .anyMatch(option -> option.why().contains("on another faction's land"))), "the only tree is on bandit land. It thinks: "
+                + game.call(level -> PlayerDirector.brainOf(npc).lastOptions()));
+        assertNotEquals(Option.Kind.GATHER, PlayerDirector.brainOf(npc).goal().kind());
+        land.owners = pos -> "townsfolk"; // the townsfolk took it
+        game.run(level -> PlayerDirector.brainOf(npc).forgetSites());
+        assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc).goal().kind() == Option.Kind.GATHER), "now it goes");
+        game.run(level -> level.setBlock(foot.below(), Blocks.GRASS_BLOCK.defaultBlockState(), 2));
     }
 
     private static void kin(int wood, double diligent, double caring) { kin("settler", wood, diligent, caring); }
@@ -188,6 +254,9 @@ class KinGameTest {
         BlockPos base = new BlockPos(36, -60, 24);
         saveBuilding("kin_free_hut", Blocks.OAK_LOG, Blocks.OAK_LOG, Blocks.OAK_LOG, Blocks.OAK_LOG);
         builder("kin_free_hut", false);
+        Land land = new Land();
+        land.owners = pos -> "townsfolk";
+        Territory.Holder.testing = land;
         Rules.testing = FAST;
         NpcEntity npc = place(base);
         assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc) != null && PlayerDirector.brainOf(npc).goal().kind() == Option.Kind.BUILD),
@@ -207,6 +276,7 @@ class KinGameTest {
         });
         assertTrue(game.waitFor(200, () -> PlayerDirector.brainOf(npc).goal().kind() != Option.Kind.BUILD), "and then it's done with it");
         assertEquals(1L, (long) game.call(level -> KinData.of(level.getServer()).get(npc.getUUID()).counts.get(Counter.BUILT)), "one building finished");
+        assertEquals(List.of("townsfolk +25.0 at " + started.center().toShortString()), land.influence, "which makes the land more theirs");
     }
 
     @Test
